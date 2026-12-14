@@ -1,28 +1,31 @@
 ; ==========================================================================
 ; PIC12F508 - two LEDs, software PWM, click / double-click / long-press.
 ;
-; This single source builds two variants (selected by gpasm -D options):
+; One source builds four variants with gpasm -D options:
 ;
 ;   BASE  (no -D): GP1 = red LED, GP2 = button 2, no sleep, stepping on.
 ;   SLEEP (-DOPT_SWAP -DOPT_SLEEP -DOPT_NOSTEP -DOPT_HOLD800):
-;         GP1 and GP2 are SWAPPED so that BOTH buttons sit on pins with the
-;         internal weak pull-up and with wake-up-on-pin-change (GP0/GP1/GP3):
-;             GP1 = button 2 (was red LED)
-;             GP2 = red LED (was button 2)
-;         In the all-off state the MCU is put to SLEEP. A pin change on
-;         GP1/GP3 produces a wake-up RESET (GPWUF=1, see DS41236E sleep
-;         section), so the firmware restarts, re-reads the held button and
-;         acts on it. Stepping is disabled; a long press on an ON channel
-;         sets a fixed ~3% level. The stepping code is still assembled but
-;         is unreachable because F_STEP is never set.
+;         GP1/GP2 swapped (GP1 = button 2, GP2 = red LED) so both buttons
+;         have internal pull-ups and wake-on-change (GP0/GP1/GP3). SLEEP in
+;         the all-off state; a pin change is a wake-up RESET (GPWUF). Long
+;         press on an ON channel sets a fixed ~3% level; the stepping code
+;         is still assembled but unreachable.
+;   AUTO  (SLEEP + -DOPT_TIMEOUT=1): automatic timeouts in 5-minute units:
+;         100% -> 3% after 1 h, 50% -> 3% after 2 h, 3% and red-light ->
+;         off/SLEEP after 20 h. A mode change restarts that channel's timer.
+;   LOWBAT (AUTO + -DOPT_LOWBAT=1): samples the GP4 supply sense once per
+;         second. Three equal seconds latch low battery; then every duty is
+;         clamped to 3% and the red LED is turned off. The latch clears only
+;         on reset (i.e. after off/SLEEP and a wake reset).
 ;
-; Pin usage (BASE / SLEEP):
-;   GP5 out : LED1 low-side N-MOSFET (1 = on), software PWM   (both)
-;   GP0 out : LED2 power            (1 = on), software PWM    (both)
+; Pin usage (BASE / SLEEP / AUTO / LOWBAT):
+;   GP5 out : LED1 low-side N-MOSFET (1 = on), software PWM
+;   GP0 out : LED2 power            (1 = on), software PWM
 ;   GP1 out : red LED             / button 2 (active low)
 ;   GP2 in  : button 2 (active low)  / red LED
-;   GP3 in  : button 1 for LED1 (active low, input-only pin)  (both)
-;   GP4 out : unused, driven low                              (both)
+;   GP3 in  : button 1 for LED1 (active low, input-only pin)
+;   GP4 out : unused, driven low  /  LOWBAT: input from the passive supply
+;             divider (TTL input; 1 = supply above ~3.2 V)
 ;
 ; Duty values are 0..128: 0 = off, 128 = constant on (true 100%), 64 = 50%.
 ; ==========================================================================
@@ -72,14 +75,23 @@ TIMERTEST equ 1
 TIMERTEST equ 0
         ENDIF
 
+; OPT_LOWBAT: sample GP4 (supply sense) and, once low battery is latched,
+; force the LED channels to 3% and disable the red LED.
+        IFDEF OPT_LOWBAT
+LOWBAT_MODE equ 1
+        ELSE
+LOWBAT_MODE equ 0
+        ENDIF
+
 ; ---- pin bit assignment (depends on the SWAP option) --------------------
 RED_BIT equ 1 + SWAP          ; red LED: GP1 (BASE) or GP2 (SLEEP)
 BTN1_BIT   equ 3                 ; LED1 button: GP3, always input-only
 BTN2_BIT   equ 2 - SWAP          ; LED2 button: GP2 (BASE) or GP1 (SLEEP)
 
 ; ---- init constants derived from the options ---------------------------
-; TRIS inputs are the two buttons; GP4 and all LED/red-LED pins are outputs.
-TRIS_VAL   equ 0x0C - 0x02*SWAP  ; 0x0C (BASE) or 0x0A (SLEEP)
+; TRIS inputs are the two buttons (and GP4 in LOWBAT); GP4 and all LED/red-LED
+; pins are outputs otherwise.
+TRIS_VAL   equ 0x0C - 0x02*SWAP + 0x10*LOWBAT_MODE ; 0x0C/0x0A/0x1A
 ; OPTION: bit7 GPWU (0 = wake on change enabled), bit6 GPPU (0 = pull-ups
 ; on GP0/GP1/GP3), T0CS=0, PSA=0, prescaler 1:256. TMR0 is unused.
 OPTION_VAL equ 0x87 - 0x80*SLEEPMODE ; 0x87 (BASE) or 0x07 (SLEEP)
@@ -106,17 +118,20 @@ AGE2    equ 0x18
 FL2     equ 0x19
 ST2     equ 0x1A
 
-; ---- AUTO-variant long-term timer storage (only when TIMEOUTMODE) -------
-; TICKDIV reuses the otherwise unused TMP byte.  SEC counts 0..SEC_MAX.
-; MIN1/MIN2 are 16-bit minute counters (0..1200).  MIN1 doubles as the
-; red-light 20 h timer: red-light mode only exists with both LED duties 0.
+; ---- AUTO/LOWBAT long-term timer storage (only when TIMEOUTMODE) -------
+; TICKDIV reuses the otherwise unused TMP byte.  SEC counts 0..SEC_MAX,
+; MIN5 counts 0..MIN_MAX minutes, UNIT1/UNIT2 count 5-minute units (0..240).
+; UNIT1 doubles as the red-light 20 h timer: red-light only exists with both
+; LED duties 0.  LOWBAT uses byte 0x1F for its latch/debounce counter.
         IF TIMEOUTMODE
 TICKDIV equ TMP
 SEC     equ 0x1B
-MIN1_L  equ 0x1C
-MIN1_H  equ 0x1D
-MIN2_L  equ 0x1E
-MIN2_H  equ 0x1F
+MIN5    equ 0x1C
+UNIT1   equ 0x1D
+UNIT2   equ 0x1E
+        ENDIF
+        IF LOWBAT_MODE
+LB      equ 0x1F      ; bit7 = low battery latched, bits0-2 = debounce count
         ENDIF
 
 ; ---- per-button flag bits ----------------------------------------------
@@ -139,20 +154,21 @@ HOLD_T  equ 0x80 + 0x4D*HOLD800 ; 500 ms (BASE) or ~800 ms (SLEEP)
 STEP_T  equ 0xCD     ; ~800 ms per stepping level (used only when stepping on)
 DBL_T   equ 0x4D     ; ~300 ms double-click window
 
-; ---- AUTO-variant timeout constants ------------------------------------
-; Normal build: 256 ticks (~1 s) per SEC_MAX=60 -> minutes.
-; Test build: one tick == one "second", SEC_MAX=4 -> a minute every 4 ticks;
-; thresholds stay the same, so 60/120/1200 minutes are reached quickly.
+; ---- AUTO/LOWBAT timeout constants (5-minute units) --------------------
+; Normal: 256 ticks (~1 s) -> SEC_MAX=60 s -> MIN_MAX=5 min -> one unit.
+; Test:   one tick == one "second", SEC_MAX=2, MIN_MAX=2 -> unit every
+;         4 ticks; thresholds U_100/U_50/U_20H stay the same.
         IF TIMEOUTMODE
         IF TIMERTEST
 SEC_MAX equ 0x02
+MIN_MAX equ 0x05
         ELSE
-SEC_MAX equ 0x3C
+SEC_MAX equ 0x3C     ; 60 s per minute
+MIN_MAX equ 0x05     ; 5 minutes per unit
         ENDIF
-T_100   equ 0x3C     ; 60 minutes  -> 100% drops to 3%
-T_50    equ 0x78     ; 120 minutes -> 50% drops to 3%
-T_20H_H equ 0x04     ; 1200 minutes = 20 h -> 3% or red-light -> off/sleep
-T_20H_L equ 0xB0
+U_100   equ 0x0C     ; 12 units  x 5 min = 60 min  -> 100% drops to 3%
+U_50    equ 0x18     ; 24 units  x 5 min = 120 min -> 50% drops to 3%
+U_20H   equ 0xF0     ; 240 units x 5 min = 1200 min (20 h) -> off/sleep
         ENDIF
 
         org 0x000
@@ -190,10 +206,12 @@ T_20H_L equ 0xB0
         clrf ST2
         IF TIMEOUTMODE
         clrf SEC
-        clrf MIN1_L
-        clrf MIN1_H
-        clrf MIN2_L
-        clrf MIN2_H
+        clrf MIN5
+        clrf UNIT1
+        clrf UNIT2
+        ENDIF
+        IF LOWBAT_MODE
+        clrf LB
         ENDIF
 
 ; ==========================================================================
@@ -310,8 +328,7 @@ b1_re_short:
         movlw FULL
         movwf DUTY1
         IF TIMEOUTMODE
-        clrf MIN1_L
-        clrf MIN1_H
+        clrf UNIT1
         ENDIF
         goto b1_state
 b1_re_first:
@@ -322,8 +339,7 @@ b1_re_first:
         bcf REDMODE,0
         bcf GPIO,RED_BIT
         IF TIMEOUTMODE
-        clrf MIN1_L
-        clrf MIN1_H
+        clrf UNIT1
         ENDIF
         bcf FL1,F_PEND
         bcf FL1,F_SEC
@@ -370,8 +386,7 @@ b1_state:
         movwf DUTY1
         bcf FL1,F_STEP
         IF TIMEOUTMODE
-        clrf MIN1_L
-        clrf MIN1_H
+        clrf UNIT1
         ENDIF
         ELSE
         ; BASE variant: start at ~2% and advance every STEP_T ticks.
@@ -387,11 +402,14 @@ b1_hold_off:
         movf DUTY2,f
         btfss STATUS,Z
         goto b1_check_step
+        IF LOWBAT_MODE
+        btfsc LB,7              ; low battery: red-light disabled
+        goto b1_check_step
+        ENDIF
         bsf REDMODE,0
         bsf GPIO,RED_BIT
         IF TIMEOUTMODE
-        clrf MIN1_L
-        clrf MIN1_H
+        clrf UNIT1
         ENDIF
         ; Entering red-light mode cancels pending clicks and stepping.
         bcf FL1,F_PEND
@@ -449,8 +467,7 @@ b1_pending:
         bcf REDMODE,0
         bcf GPIO,RED_BIT
         IF TIMEOUTMODE
-        clrf MIN1_L
-        clrf MIN1_H
+        clrf UNIT1
         ENDIF
         goto b1_done
 b1_single:
@@ -461,16 +478,14 @@ b1_single:
         clrf DUTY1
         bcf FL1,F_STEP
         IF TIMEOUTMODE
-        clrf MIN1_L
-        clrf MIN1_H
+        clrf UNIT1
         ENDIF
         goto b1_done
 b1_single_on:
         movlw HALF
         movwf DUTY1
         IF TIMEOUTMODE
-        clrf MIN1_L
-        clrf MIN1_H
+        clrf UNIT1
         ENDIF
 b1_done:
 
@@ -524,8 +539,7 @@ b2_re_short:
         movlw FULL
         movwf DUTY2
         IF TIMEOUTMODE
-        clrf MIN2_L
-        clrf MIN2_H
+        clrf UNIT2
         ENDIF
         goto b2_state
 b2_re_first:
@@ -534,8 +548,7 @@ b2_re_first:
         bcf REDMODE,0
         bcf GPIO,RED_BIT
         IF TIMEOUTMODE
-        clrf MIN1_L
-        clrf MIN1_H
+        clrf UNIT1
         ENDIF
         bcf FL1,F_PEND
         bcf FL1,F_SEC
@@ -578,8 +591,7 @@ b2_state:
         movwf DUTY2
         bcf FL2,F_STEP
         IF TIMEOUTMODE
-        clrf MIN2_L
-        clrf MIN2_H
+        clrf UNIT2
         ENDIF
         ELSE
         bsf FL2,F_STEP
@@ -592,11 +604,14 @@ b2_hold_off:
         movf DUTY1,f
         btfss STATUS,Z
         goto b2_check_step
+        IF LOWBAT_MODE
+        btfsc LB,7              ; low battery: red-light disabled
+        goto b2_check_step
+        ENDIF
         bsf REDMODE,0
         bsf GPIO,RED_BIT
         IF TIMEOUTMODE
-        clrf MIN1_L
-        clrf MIN1_H
+        clrf UNIT1
         ENDIF
         bcf FL1,F_PEND
         bcf FL1,F_SEC
@@ -648,8 +663,7 @@ b2_pending:
         bcf REDMODE,0
         bcf GPIO,RED_BIT
         IF TIMEOUTMODE
-        clrf MIN1_L
-        clrf MIN1_H
+        clrf UNIT1
         ENDIF
         goto b2_done
 b2_single:
@@ -659,35 +673,37 @@ b2_single:
         clrf DUTY2
         bcf FL2,F_STEP
         IF TIMEOUTMODE
-        clrf MIN2_L
-        clrf MIN2_H
+        clrf UNIT2
         ENDIF
         goto b2_done
 b2_single_on:
         movlw HALF
         movwf DUTY2
         IF TIMEOUTMODE
-        clrf MIN2_L
-        clrf MIN2_H
+        clrf UNIT2
         ENDIF
 b2_done:
 
 ; ==========================================================================
-; AUTO variant only: long-term automatic timeouts.
+; AUTO / LOWBAT variants: long-term automatic timeouts (5-minute units).
 ;
-; Timebase: one control tick is ~3.91 ms; 256 ticks ~= 1 s (normal build).
-; 60 s make one minute, counted in 16-bit MIN1/MIN2.  MIN1 is shared: while
-; the red-light mode is on both LED channels are off, so MIN1 is free and
-; serves as the red-light 20 h timer.
+; Timebase: control tick ~3.91 ms; 256 ticks ~= 1 s; 60 s = 1 minute;
+; 5 minutes = 1 unit.  UNIT1/UNIT2 count 0..240 (0..20 h); MIN5 counts the
+; 5 minutes inside a unit.  UNIT1 is shared with the red-light 20 h timer
+; because red-light only exists with both LED duties 0.
 ;
-;   LED at 100%  -> after 60 min  -> 3%
-;   LED at 50%   -> after 120 min -> 3%
-;   LED at 3%    -> after 1200 min (20 h) -> off (then SLEEP if both off)
-;   red-light    -> after 1200 min (20 h) -> off (then SLEEP)
+;   LED at 100%  -> 12 units (60 min)  -> 3%
+;   LED at 50%   -> 24 units (120 min) -> 3%
+;   LED at 3%    -> 240 units (20 h)   -> off/SLEEP
+;   red-light    -> 240 units (20 h)   -> off/SLEEP
 ;
-; The OPT_TIMER_TEST build treats one tick as one "second" with SEC_MAX=4,
-; so an hour of firmware time runs in about a second; thresholds are the same.
-; The timer only runs while the CPU is awake (a timed mode keeps it awake).
+; The OPT_TIMER_TEST build treats one tick as one "second" with SEC_MAX=2
+; and MIN_MAX=2, so 1 h = 48 ticks and 20 h = 960 ticks; thresholds are the
+; same.  The timer only runs while the CPU is awake.
+;
+; LOWBAT samples GP4 once per second (1 = supply OK, 0 = low).  Three equal
+; seconds latch the low-battery state.  The latch is cleared only by a reset
+; (i.e. after the part has been off/SLEEP and is woken again).
 ; ==========================================================================
         IF TIMEOUTMODE
         IF TIMERTEST
@@ -697,6 +713,29 @@ b2_done:
         btfss STATUS,Z
         goto timer_done
         ENDIF
+
+        IF LOWBAT_MODE
+        ; ---- once per second: latch low battery after 3 equal samples ----
+        btfsc LB,7
+        goto gp4_done           ; already latched: stop sampling
+        btfss GPIO,4            ; GP4 = 1 -> supply OK
+        goto gp4_low
+        movlw 0xF8              ; OK: clear the consecutive counter
+        andwf LB,f
+        goto gp4_done
+gp4_low:
+        incf LB,f
+        movf LB,w
+        andlw 0x07
+        xorlw 0x03
+        btfss STATUS,Z
+        goto gp4_done
+        bsf LB,7                ; confirmed low battery: latch it
+        movlw 0xF8
+        andwf LB,f
+gp4_done:
+        ENDIF
+
         incf SEC,f
         movf SEC,w
         xorlw SEC_MAX
@@ -704,36 +743,29 @@ b2_done:
         goto timer_done
         clrf SEC
 
-        ; one minute elapsed -> bump both 16-bit minute counters
-        incfsz MIN1_L,f
-        goto min1_hi_done
-        incf MIN1_H,f
-min1_hi_done:
-        incfsz MIN2_L,f
-        goto min2_hi_done
-        incf MIN2_H,f
-min2_hi_done:
+        incf MIN5,f
+        movf MIN5,w
+        xorlw MIN_MAX
+        btfss STATUS,Z
+        goto timer_done
+        clrf MIN5
 
-        ; ---- red-light 20 h timeout (MIN1) ----
+        ; one 5-minute unit elapsed -> bump both unit counters
+        incf UNIT1,f
+        incf UNIT2,f
+
+        ; ---- red-light 20 h timeout (UNIT1) ----
         btfss REDMODE,0
         goto ch1_tcheck
-        movlw T_20H_H
-        subwf MIN1_H,w
-        btfss STATUS,C
-        goto ch1_tcheck
-        movf MIN1_H,w
-        xorlw T_20H_H
-        btfss STATUS,Z
+        movf UNIT1,w
+        xorlw U_20H
+        btfsc STATUS,Z
         goto red_timeout
-        movlw T_20H_L
-        subwf MIN1_L,w
-        btfss STATUS,C
         goto ch1_tcheck
 red_timeout:
         bcf REDMODE,0
         bcf GPIO,RED_BIT
-        clrf MIN1_L
-        clrf MIN1_H
+        clrf UNIT1
         goto ch1_tcheck
 
         ; ---- LED1: 100% 1 h / 50% 2 h -> 3%; 3% 20 h -> off ----
@@ -750,48 +782,34 @@ ch1_tcheck:
         btfsc STATUS,Z
         goto ch1_half
         ; else LEVEL3
-        movlw T_20H_H
-        subwf MIN1_H,w
-        btfss STATUS,C
-        goto ch2_tcheck
-        movf MIN1_H,w
-        xorlw T_20H_H
-        btfss STATUS,Z
+        movf UNIT1,w
+        xorlw U_20H
+        btfsc STATUS,Z
         goto ch1_l3_exp
-        movlw T_20H_L
-        subwf MIN1_L,w
-        btfss STATUS,C
         goto ch2_tcheck
 ch1_l3_exp:
         clrf DUTY1
-        clrf MIN1_L
-        clrf MIN1_H
+        clrf UNIT1
         goto ch2_tcheck
 ch1_full:
-        movf MIN1_H,f
-        btfss STATUS,Z
+        movf UNIT1,w
+        xorlw U_100
+        btfsc STATUS,Z
         goto ch1_to_l3
-        movlw T_100
-        subwf MIN1_L,w
-        btfss STATUS,C
         goto ch2_tcheck
-        goto ch1_to_l3
 ch1_half:
-        movf MIN1_H,f
-        btfss STATUS,Z
+        movf UNIT1,w
+        xorlw U_50
+        btfsc STATUS,Z
         goto ch1_to_l3
-        movlw T_50
-        subwf MIN1_L,w
-        btfss STATUS,C
         goto ch2_tcheck
 ch1_to_l3:
         movlw LEVEL3
         movwf DUTY1
-        clrf MIN1_L
-        clrf MIN1_H
+        clrf UNIT1
         goto ch2_tcheck
 
-        ; ---- LED2: same thresholds, MIN2 ----
+        ; ---- LED2: same thresholds, UNIT2 ----
 ch2_tcheck:
         movf DUTY2,f
         btfsc STATUS,Z
@@ -804,46 +822,77 @@ ch2_tcheck:
         xorlw HALF
         btfsc STATUS,Z
         goto ch2_half
-        movlw T_20H_H
-        subwf MIN2_H,w
-        btfss STATUS,C
-        goto timer_done
-        movf MIN2_H,w
-        xorlw T_20H_H
-        btfss STATUS,Z
+        movf UNIT2,w
+        xorlw U_20H
+        btfsc STATUS,Z
         goto ch2_l3_exp
-        movlw T_20H_L
-        subwf MIN2_L,w
-        btfss STATUS,C
         goto timer_done
 ch2_l3_exp:
         clrf DUTY2
-        clrf MIN2_L
-        clrf MIN2_H
+        clrf UNIT2
         goto timer_done
 ch2_full:
-        movf MIN2_H,f
-        btfss STATUS,Z
+        movf UNIT2,w
+        xorlw U_100
+        btfsc STATUS,Z
         goto ch2_to_l3
-        movlw T_100
-        subwf MIN2_L,w
-        btfss STATUS,C
         goto timer_done
-        goto ch2_to_l3
 ch2_half:
-        movf MIN2_H,f
-        btfss STATUS,Z
+        movf UNIT2,w
+        xorlw U_50
+        btfsc STATUS,Z
         goto ch2_to_l3
-        movlw T_50
-        subwf MIN2_L,w
-        btfss STATUS,C
         goto timer_done
 ch2_to_l3:
         movlw LEVEL3
         movwf DUTY2
-        clrf MIN2_L
-        clrf MIN2_H
+        clrf UNIT2
 timer_done:
+        ENDIF
+
+; ==========================================================================
+; LOWBAT: keep the stored duty <= 3% while the low-battery latch is set.
+; This runs every tick, after the button handlers, so a 50%/100% request is
+; reduced in the same tick (no visible bright flash).  It is idempotent:
+; when the duty is already 0 or exactly LEVEL3 nothing is reset, so the
+; 20 h timer keeps running.  Red-light is turned off (no PWM on red).
+; ==========================================================================
+        IF LOWBAT_MODE
+        btfss LB,7
+        goto lb_clamp_done
+        ; ---- channel 1 ----
+        movlw LEVEL3
+        subwf DUTY1,w           ; C=1 if DUTY1 >= LEVEL3
+        btfss STATUS,C
+        goto lb1_done           ; off
+        movf DUTY1,w
+        xorlw LEVEL3
+        btfsc STATUS,Z
+        goto lb1_done           ; already 3%
+        movlw LEVEL3
+        movwf DUTY1
+        clrf UNIT1
+lb1_done:
+        ; ---- channel 2 ----
+        movlw LEVEL3
+        subwf DUTY2,w
+        btfss STATUS,C
+        goto lb2_done
+        movf DUTY2,w
+        xorlw LEVEL3
+        btfsc STATUS,Z
+        goto lb2_done
+        movlw LEVEL3
+        movwf DUTY2
+        clrf UNIT2
+lb2_done:
+        ; ---- red-light off ----
+        btfss REDMODE,0
+        goto lb_clamp_done
+        bcf REDMODE,0
+        bcf GPIO,RED_BIT
+        clrf UNIT1
+lb_clamp_done:
         ENDIF
 
 ; ==========================================================================

@@ -5,15 +5,20 @@ SHA := $(shell git rev-parse --short HEAD 2>/dev/null)
 # long press 800 ms -> fixed ~3% level.
 SLEEP_DEFS = -DOPT_SWAP=1 -DOPT_SLEEP=1 -DOPT_NOSTEP=1 -DOPT_HOLD800=1
 # AUTO variant: SLEEP plus automatic timeouts (100% 1 h, 50% 2 h,
-# 3% and red-light 20 h).  The _TEST build compresses hours into seconds.
+# 3% and red-light 20 h).
 AUTO_DEFS  = $(SLEEP_DEFS) -DOPT_TIMEOUT=1
-AUTO_TEST_DEFS = $(AUTO_DEFS) -DOPT_TIMER_TEST=1
+# LOWBAT variant: AUTO plus GP4 supply sense; low battery clamps to 3% and
+# turns the red LED off.  The _TEST builds compress hours into seconds.
+LOWBAT_DEFS = $(AUTO_DEFS) -DOPT_LOWBAT=1
+AUTO_TEST_DEFS   = $(AUTO_DEFS) -DOPT_TIMER_TEST=1
+LOWBAT_TEST_DEFS = $(LOWBAT_DEFS) -DOPT_TIMER_TEST=1
 
-.PHONY: all build base sleep auto auto_test test test-base test-sleep test-auto release clean
+.PHONY: all build base sleep auto auto_test lowbat lowbat_test \
+        test test-base test-sleep test-auto test-lowbat release clean
 
 all: build
 
-build: base sleep auto
+build: base sleep auto lowbat
 
 base:
 	mkdir -p build
@@ -31,7 +36,15 @@ auto_test:
 	mkdir -p build
 	gpasm -p12f508 $(AUTO_TEST_DEFS) -o build/auto_test.hex src/main.asm
 
-test: test-base test-sleep test-auto
+lowbat:
+	mkdir -p build
+	gpasm -p12f508 $(LOWBAT_DEFS) -o build/lowbat.hex src/main.asm
+
+lowbat_test:
+	mkdir -p build
+	gpasm -p12f508 $(LOWBAT_TEST_DEFS) -o build/lowbat_test.hex src/main.asm
+
+test: test-base test-sleep test-auto test-lowbat
 
 test-base: base
 	python3 tests/regression.py build/base.cod
@@ -42,6 +55,9 @@ test-sleep: sleep
 test-auto: auto_test
 	python3 tests/regression_auto.py build/auto_test.cod
 
+test-lowbat: lowbat_test
+	python3 tests/regression_lowbat.py build/lowbat_test.cod
+
 # Build artifacts named after the current commit (run after committing).
 release:
 	mkdir -p build
@@ -49,7 +65,8 @@ release:
 	gpasm -p12f508 -o build/firmware-base-$(SHA).hex src/main.asm
 	gpasm -p12f508 $(SLEEP_DEFS) -o build/firmware-sleep-$(SHA).hex src/main.asm
 	gpasm -p12f508 $(AUTO_DEFS) -o build/firmware-auto-$(SHA).hex src/main.asm
-	@echo "Built build/firmware-{base,sleep,auto}-$(SHA).hex"
+	gpasm -p12f508 $(LOWBAT_DEFS) -o build/firmware-lowbat-$(SHA).hex src/main.asm
+	@echo "Built build/firmware-{base,sleep,auto,lowbat}-$(SHA).hex"
 
 clean:
 	rm -rf build

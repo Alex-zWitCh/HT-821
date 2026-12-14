@@ -72,7 +72,7 @@ def make_stim(events, name):
             "period 100000000 {%s} name %s end" % (ev, name))
 
 def run_scenario(cod, b1_events, b2_events, samples_ms, btn2_bit=2, red_bit=1,
-                 extra_breaks=()):
+                 extra_breaks=(), gp4_events=None):
     g = G()
     try:
         g.cmd("load " + cod)
@@ -81,6 +81,10 @@ def run_scenario(cod, b1_events, b2_events, samples_ms, btn2_bit=2, red_bit=1,
         g.cmd(make_stim(b2_events, "s2"))
         g.cmd("attach n3 gpio3 s3")
         g.cmd("attach n2 gpio%d s2" % btn2_bit)
+        if gp4_events is not None:
+            g.cmd("node n4")
+            g.cmd(make_stim(gp4_events, "s4"))
+            g.cmd("attach n4 gpio4 s4")
         for b in extra_breaks:
             g.cmd("break e %s" % b)
         for ms in samples_ms:
