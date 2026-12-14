@@ -1,15 +1,17 @@
 # PIC12F508: two LEDs, software PWM, click / double-click / long press
 
-One source file (`src/main.asm`) builds two firmware variants selected with
+One source file (`src/main.asm`) builds three firmware variants selected with
 `gpasm -D` compile-time options:
 
 | Variant | Options | Purpose |
 |---------|---------|---------|
 | BASE  | none | Original behaviour, no sleep, stepping enabled |
 | SLEEP | `-DOPT_SWAP=1 -DOPT_SLEEP=1 -DOPT_NOSTEP=1 -DOPT_HOLD800=1` | GP1/GP2 swapped, SLEEP in the off state, fixed 3% on long press |
+| AUTO  | SLEEP options + `-DOPT_TIMEOUT=1` | SLEEP plus automatic timeouts (1 h / 2 h / 20 h) |
 
-Toolchain: `gpasm` 1.5.2, `gpsim` 0.32.1. Firmware sizes: BASE 327 words,
-SLEEP 350 words (of 512). GPR: 0x07..0x1A.
+Toolchain: `gpasm` 1.5.2, `gpsim` 0.32.1. Firmware sizes: BASE 327, SLEEP 350,
+AUTO 482 words (of 512). GPR: 0x07..0x1A (BASE/SLEEP); AUTO adds the 16-bit
+timer counters in 0x1B..0x1F (all 25 bytes used).
 
 ## Pin maps
 
@@ -24,7 +26,7 @@ BASE:
 | GP4 | out | unused, low |
 | GP5 | out | LED1 low-side N-MOSFET, PWM |
 
-SLEEP (GP1 and GP2 swapped):
+SLEEP / AUTO (GP1 and GP2 swapped):
 
 | Pin | Dir | Function |
 |-----|-----|----------|
@@ -51,9 +53,9 @@ Per channel (button / LED pair), normal mode:
 - Long press:
   - BASE (500 ms): if the channel is on -> start at ~2% and step through six
     levels 3, 28, 53, 78, 103, 128 (~2, 22, 41, 61, 80, 100 %) every ~800 ms.
-  - SLEEP (800 ms): if the channel is on -> set a fixed `LEVEL3 = 4/128`
-    (~3.1%) once. Stepping is disabled (`OPT_NOSTEP`): F_STEP is never set, so
-    the stepping code is still assembled but unreachable.
+  - SLEEP/AUTO (800 ms): if the channel is on -> set a fixed `LEVEL3 = 4/128`
+    (~3.1%) once. Stepping is disabled (`OPT_NOSTEP`). SLEEP keeps the
+    stepping code assembled but unreachable; AUTO omits it to save flash.
   - If both channels are off -> long press enters red-light mode (red LED on).
   - If the other channel is on but this one is off -> hold is ignored.
 
@@ -75,6 +77,35 @@ debounced release edge (otherwise a short click could be lost).
 
 Wake was verified in gpsim for both buttons: GP3 (button 1) and GP1 (button 2).
 
+## AUTO variant: automatic timeouts
+
+AUTO is SLEEP plus a long-term timer. Each channel has its own timer; a change
+of that channel's mode restarts its timer.
+
+| State | Timeout | Action |
+|-------|---------|--------|
+| LED at 100% | 60 min | drop to 3% (and start the 3% / 20 h timer) |
+| LED at 50%  | 120 min | drop to 3% (and start the 3% / 20 h timer) |
+| LED at 3%   | 1200 min (20 h) | turn off; SLEEP when all off |
+| red-light   | 1200 min (20 h) | turn off; SLEEP when all off |
+
+Implementation details:
+
+- Timebase: one control tick is ~3.91 ms; 256 ticks are treated as 1 s
+  (256 x 3.907 ms = 1.0002 s). 60 s make one minute, counted in 16-bit
+  counters `MIN1`/`MIN2` (0..1200).
+- `MIN1` is shared with the red-light timer because red-light mode only exists
+  when both LED channels are off, so `MIN1` is free then; `MIN2` is LED2 only.
+- Comparisons are done once per minute for the 60/120/1200 thresholds, so the
+  timer costs only a few cycles per control tick.
+- Accuracy: the internal RC oscillator is factory-trimmed to about ±1%, and
+  temperature/voltage add drift; hours are therefore approximate. The 3.91 ms
+  tick measured in gpsim is used for the 1 s approximation.
+- `-DOPT_TIMER_TEST=1` builds a gpsim-only fast timebase (one tick == one
+  "second", `SEC_MAX=2`); thresholds are unchanged, so an hour runs in about
+  0.5 s and 20 h in about 9.4 s of simulated time. The shipped AUTO binary
+  uses `SEC_MAX=60`.
+
 ## PWM
 
 Frame = 128 software ticks, measured 1931 instruction cycles at 4 MHz
@@ -85,11 +116,13 @@ Frame = 128 software ticks, measured 1931 instruction cycles at 4 MHz
 ## Build
 
 ```sh
-make build          # build/base.hex and build/sleep.hex (+ .lst/.cod)
+make build          # build/base.hex, build/sleep.hex, build/auto.hex (+ .lst/.cod)
 # or explicitly:
 gpasm -p12f508 -o build/base.hex src/main.asm
 gpasm -p12f508 -DOPT_SWAP=1 -DOPT_SLEEP=1 -DOPT_NOSTEP=1 -DOPT_HOLD800=1 \
       -o build/sleep.hex src/main.asm
+gpasm -p12f508 -DOPT_SWAP=1 -DOPT_SLEEP=1 -DOPT_NOSTEP=1 -DOPT_HOLD800=1 \
+      -DOPT_TIMEOUT=1 -o build/auto.hex src/main.asm
 ```
 
 Config word = 0x0FEA (`_IntRC_OSC & _WDT_OFF & _MCLRE_OFF & _CP_OFF`); factory
@@ -98,13 +131,17 @@ calibration word 0x1FF is never written.
 ## Tests
 
 ```sh
-make test           # base + sleep regression in gpsim
+make test           # base + sleep + auto regression in gpsim
 ```
 
 - `tests/regression.py` (BASE): 27 checks, all pass.
 - `tests/regression_sleep.py` (SLEEP): sleep entry, wake by GP3 and GP1,
   short click -> 50%, 800 ms hold -> fixed 3% with no stepping, red-light mode on
   GP2, red-light-mode exit, and 50% PWM after a wake reset. All pass.
+- `tests/regression_auto.py` (AUTO, fast timebase build): sleep entry,
+  100% -> 3% after 1 h, 50% -> 3% after 2 h, 3% -> off after 20 h,
+  red-light -> off after 20 h, and timer re-arm when the mode changes.
+  All pass.
 
 ## Commit-tagged release binaries
 
@@ -112,18 +149,24 @@ After committing, build artifacts whose names contain the commit hash:
 
 ```sh
 make release
-# -> build/firmware-base-<sha>.hex, build/firmware-sleep-<sha>.hex
+# -> build/firmware-base-<sha>.hex
+#    build/firmware-sleep-<sha>.hex
+#    build/firmware-auto-<sha>.hex
 ```
 
 `build/` is ignored by git; the binaries are kept on disk named by commit.
 
 ## Assumptions / notes
 
-- Buttons are active-low to GND. In SLEEP both use internal pull-ups; in BASE
-  GP2 needs an external pull-up because PIC12F508 has no internal pull-up on
-  GP2.
+- Buttons are active-low to GND. In SLEEP/AUTO both use internal pull-ups; in
+  BASE GP2 needs an external pull-up because PIC12F508 has no internal pull-up
+  on GP2.
 - A single-click action is delayed by the ~300 ms double-click window.
-- `OPTION=0x87` (BASE) / `0x07` (SLEEP): GPWU enables wake-on-change only in
-  SLEEP; GPPU=0 enables the GP0/GP1/GP3 weak pull-ups in both.
+- `OPTION=0x87` (BASE) / `0x07` (SLEEP/AUTO): GPWU enables wake-on-change only
+  in SLEEP/AUTO; GPPU=0 enables the GP0/GP1/GP3 weak pull-ups in all variants.
+- AUTO uses all 25 GPR bytes (the 16-bit minute counters occupy 0x1B..0x1F).
+- The AUTO hour counters are only as accurate as the internal RC oscillator;
+  gpsim verifies the timeout logic with a compressed timebase, not the real
+  long-term clock accuracy.
 - Simulation verifies logic and instruction-cycle timing, not electrical
   behaviour, oscillator accuracy, or real switch bounce.

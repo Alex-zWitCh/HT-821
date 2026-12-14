@@ -58,6 +58,20 @@ HOLD800 equ 1
 HOLD800 equ 0
         ENDIF
 
+        IFDEF OPT_TIMEOUT
+TIMEOUTMODE equ 1
+        ELSE
+TIMEOUTMODE equ 0
+        ENDIF
+
+; OPT_TIMER_TEST is only for gpsim: it scales the timebase so hours of
+; firmware time elapse in about a second (see the timer block).
+        IFDEF OPT_TIMER_TEST
+TIMERTEST equ 1
+        ELSE
+TIMERTEST equ 0
+        ENDIF
+
 ; ---- pin bit assignment (depends on the SWAP option) --------------------
 RED_BIT equ 1 + SWAP          ; red LED: GP1 (BASE) or GP2 (SLEEP)
 BTN1_BIT   equ 3                 ; LED1 button: GP3, always input-only
@@ -92,6 +106,19 @@ AGE2    equ 0x18
 FL2     equ 0x19
 ST2     equ 0x1A
 
+; ---- AUTO-variant long-term timer storage (only when TIMEOUTMODE) -------
+; TICKDIV reuses the otherwise unused TMP byte.  SEC counts 0..SEC_MAX.
+; MIN1/MIN2 are 16-bit minute counters (0..1200).  MIN1 doubles as the
+; red-light 20 h timer: red-light mode only exists with both LED duties 0.
+        IF TIMEOUTMODE
+TICKDIV equ TMP
+SEC     equ 0x1B
+MIN1_L  equ 0x1C
+MIN1_H  equ 0x1D
+MIN2_L  equ 0x1E
+MIN2_H  equ 0x1F
+        ENDIF
+
 ; ---- per-button flag bits ----------------------------------------------
 F_HOLD  equ 0        ; long-press action already executed for this press
 F_STEP  equ 1        ; stepping active (never set when NOSTEP=1)
@@ -111,6 +138,22 @@ DEB_N   equ 0x04     ; 4 ticks ~15.6 ms debounce
 HOLD_T  equ 0x80 + 0x4D*HOLD800 ; 500 ms (BASE) or ~800 ms (SLEEP)
 STEP_T  equ 0xCD     ; ~800 ms per stepping level (used only when stepping on)
 DBL_T   equ 0x4D     ; ~300 ms double-click window
+
+; ---- AUTO-variant timeout constants ------------------------------------
+; Normal build: 256 ticks (~1 s) per SEC_MAX=60 -> minutes.
+; Test build: one tick == one "second", SEC_MAX=4 -> a minute every 4 ticks;
+; thresholds stay the same, so 60/120/1200 minutes are reached quickly.
+        IF TIMEOUTMODE
+        IF TIMERTEST
+SEC_MAX equ 0x02
+        ELSE
+SEC_MAX equ 0x3C
+        ENDIF
+T_100   equ 0x3C     ; 60 minutes  -> 100% drops to 3%
+T_50    equ 0x78     ; 120 minutes -> 50% drops to 3%
+T_20H_H equ 0x04     ; 1200 minutes = 20 h -> 3% or red-light -> off/sleep
+T_20H_L equ 0xB0
+        ENDIF
 
         org 0x000
 ; ------------------------------------------------------------------------
@@ -145,6 +188,13 @@ DBL_T   equ 0x4D     ; ~300 ms double-click window
         clrf AGE2
         clrf FL2
         clrf ST2
+        IF TIMEOUTMODE
+        clrf SEC
+        clrf MIN1_L
+        clrf MIN1_H
+        clrf MIN2_L
+        clrf MIN2_H
+        ENDIF
 
 ; ==========================================================================
 ; Software PWM frame.
@@ -259,6 +309,10 @@ b1_re_short:
         clrf AGE1
         movlw FULL
         movwf DUTY1
+        IF TIMEOUTMODE
+        clrf MIN1_L
+        clrf MIN1_H
+        ENDIF
         goto b1_state
 b1_re_first:
         ; First short click. In red-light mode any short press leaves the
@@ -267,6 +321,10 @@ b1_re_first:
         goto b1_re_normal
         bcf REDMODE,0
         bcf GPIO,RED_BIT
+        IF TIMEOUTMODE
+        clrf MIN1_L
+        clrf MIN1_H
+        ENDIF
         bcf FL1,F_PEND
         bcf FL1,F_SEC
         bcf FL2,F_PEND
@@ -311,6 +369,10 @@ b1_state:
         movlw LEVEL3
         movwf DUTY1
         bcf FL1,F_STEP
+        IF TIMEOUTMODE
+        clrf MIN1_L
+        clrf MIN1_H
+        ENDIF
         ELSE
         ; BASE variant: start at ~2% and advance every STEP_T ticks.
         bsf FL1,F_STEP
@@ -327,6 +389,10 @@ b1_hold_off:
         goto b1_check_step
         bsf REDMODE,0
         bsf GPIO,RED_BIT
+        IF TIMEOUTMODE
+        clrf MIN1_L
+        clrf MIN1_H
+        ENDIF
         ; Entering red-light mode cancels pending clicks and stepping.
         bcf FL1,F_PEND
         bcf FL1,F_SEC
@@ -340,8 +406,13 @@ b1_hold_off:
         clrf ST2
         goto b1_check_step
 
-; --- stepping advance (only reached when the BASE variant set F_STEP) ----
+; --- stepping advance (BASE variant only; dropped in AUTO to save flash) --
 b1_check_step:
+        IF TIMEOUTMODE
+        ; AUTO variant: stepping is disabled here, so do not assemble the
+        ; advance code at all; the long press already set the fixed 3% level.
+        goto b1_done
+        ELSE
         btfss FL1,F_STEP
         goto b1_done
         incf ST1,f
@@ -357,6 +428,7 @@ b1_check_step:
         movlw STEPINC
         addwf DUTY1,f           ; 3,28,53,78,103,128
         goto b1_done
+        ENDIF
 
 ; --- pending single click: resolve after the double-click window ---------
 b1_pending:
@@ -376,6 +448,10 @@ b1_pending:
         ; Safety: resolving a click while in red-light mode leaves red-light mode.
         bcf REDMODE,0
         bcf GPIO,RED_BIT
+        IF TIMEOUTMODE
+        clrf MIN1_L
+        clrf MIN1_H
+        ENDIF
         goto b1_done
 b1_single:
         ; Single click toggles the channel: off -> 50%, on -> off.
@@ -384,10 +460,18 @@ b1_single:
         goto b1_single_on
         clrf DUTY1
         bcf FL1,F_STEP
+        IF TIMEOUTMODE
+        clrf MIN1_L
+        clrf MIN1_H
+        ENDIF
         goto b1_done
 b1_single_on:
         movlw HALF
         movwf DUTY1
+        IF TIMEOUTMODE
+        clrf MIN1_L
+        clrf MIN1_H
+        ENDIF
 b1_done:
 
 ; ---------------- button 2: GP2 (BASE) or GP1 (SLEEP) -> LED2 -----------
@@ -439,12 +523,20 @@ b2_re_short:
         clrf AGE2
         movlw FULL
         movwf DUTY2
+        IF TIMEOUTMODE
+        clrf MIN2_L
+        clrf MIN2_H
+        ENDIF
         goto b2_state
 b2_re_first:
         btfss REDMODE,0
         goto b2_re_normal
         bcf REDMODE,0
         bcf GPIO,RED_BIT
+        IF TIMEOUTMODE
+        clrf MIN1_L
+        clrf MIN1_H
+        ENDIF
         bcf FL1,F_PEND
         bcf FL1,F_SEC
         bcf FL2,F_PEND
@@ -485,6 +577,10 @@ b2_state:
         movlw LEVEL3
         movwf DUTY2
         bcf FL2,F_STEP
+        IF TIMEOUTMODE
+        clrf MIN2_L
+        clrf MIN2_H
+        ENDIF
         ELSE
         bsf FL2,F_STEP
         clrf ST2
@@ -498,6 +594,10 @@ b2_hold_off:
         goto b2_check_step
         bsf REDMODE,0
         bsf GPIO,RED_BIT
+        IF TIMEOUTMODE
+        clrf MIN1_L
+        clrf MIN1_H
+        ENDIF
         bcf FL1,F_PEND
         bcf FL1,F_SEC
         bcf FL2,F_PEND
@@ -511,6 +611,9 @@ b2_hold_off:
         goto b2_check_step
 
 b2_check_step:
+        IF TIMEOUTMODE
+        goto b2_done
+        ELSE
         btfss FL2,F_STEP
         goto b2_done
         incf ST2,f
@@ -526,6 +629,7 @@ b2_check_step:
         movlw STEPINC
         addwf DUTY2,f
         goto b2_done
+        ENDIF
 
 b2_pending:
         btfss FL2,F_PEND
@@ -543,6 +647,10 @@ b2_pending:
         goto b2_single
         bcf REDMODE,0
         bcf GPIO,RED_BIT
+        IF TIMEOUTMODE
+        clrf MIN1_L
+        clrf MIN1_H
+        ENDIF
         goto b2_done
 b2_single:
         movf DUTY2,f
@@ -550,11 +658,193 @@ b2_single:
         goto b2_single_on
         clrf DUTY2
         bcf FL2,F_STEP
+        IF TIMEOUTMODE
+        clrf MIN2_L
+        clrf MIN2_H
+        ENDIF
         goto b2_done
 b2_single_on:
         movlw HALF
         movwf DUTY2
+        IF TIMEOUTMODE
+        clrf MIN2_L
+        clrf MIN2_H
+        ENDIF
 b2_done:
+
+; ==========================================================================
+; AUTO variant only: long-term automatic timeouts.
+;
+; Timebase: one control tick is ~3.91 ms; 256 ticks ~= 1 s (normal build).
+; 60 s make one minute, counted in 16-bit MIN1/MIN2.  MIN1 is shared: while
+; the red-light mode is on both LED channels are off, so MIN1 is free and
+; serves as the red-light 20 h timer.
+;
+;   LED at 100%  -> after 60 min  -> 3%
+;   LED at 50%   -> after 120 min -> 3%
+;   LED at 3%    -> after 1200 min (20 h) -> off (then SLEEP if both off)
+;   red-light    -> after 1200 min (20 h) -> off (then SLEEP)
+;
+; The OPT_TIMER_TEST build treats one tick as one "second" with SEC_MAX=4,
+; so an hour of firmware time runs in about a second; thresholds are the same.
+; The timer only runs while the CPU is awake (a timed mode keeps it awake).
+; ==========================================================================
+        IF TIMEOUTMODE
+        IF TIMERTEST
+        ; test build: one control tick == one "second"
+        ELSE
+        incf TICKDIV,f
+        btfss STATUS,Z
+        goto timer_done
+        ENDIF
+        incf SEC,f
+        movf SEC,w
+        xorlw SEC_MAX
+        btfss STATUS,Z
+        goto timer_done
+        clrf SEC
+
+        ; one minute elapsed -> bump both 16-bit minute counters
+        incfsz MIN1_L,f
+        goto min1_hi_done
+        incf MIN1_H,f
+min1_hi_done:
+        incfsz MIN2_L,f
+        goto min2_hi_done
+        incf MIN2_H,f
+min2_hi_done:
+
+        ; ---- red-light 20 h timeout (MIN1) ----
+        btfss REDMODE,0
+        goto ch1_tcheck
+        movlw T_20H_H
+        subwf MIN1_H,w
+        btfss STATUS,C
+        goto ch1_tcheck
+        movf MIN1_H,w
+        xorlw T_20H_H
+        btfss STATUS,Z
+        goto red_timeout
+        movlw T_20H_L
+        subwf MIN1_L,w
+        btfss STATUS,C
+        goto ch1_tcheck
+red_timeout:
+        bcf REDMODE,0
+        bcf GPIO,RED_BIT
+        clrf MIN1_L
+        clrf MIN1_H
+        goto ch1_tcheck
+
+        ; ---- LED1: 100% 1 h / 50% 2 h -> 3%; 3% 20 h -> off ----
+ch1_tcheck:
+        movf DUTY1,f
+        btfsc STATUS,Z
+        goto ch2_tcheck
+        movf DUTY1,w
+        xorlw FULL
+        btfsc STATUS,Z
+        goto ch1_full
+        movf DUTY1,w
+        xorlw HALF
+        btfsc STATUS,Z
+        goto ch1_half
+        ; else LEVEL3
+        movlw T_20H_H
+        subwf MIN1_H,w
+        btfss STATUS,C
+        goto ch2_tcheck
+        movf MIN1_H,w
+        xorlw T_20H_H
+        btfss STATUS,Z
+        goto ch1_l3_exp
+        movlw T_20H_L
+        subwf MIN1_L,w
+        btfss STATUS,C
+        goto ch2_tcheck
+ch1_l3_exp:
+        clrf DUTY1
+        clrf MIN1_L
+        clrf MIN1_H
+        goto ch2_tcheck
+ch1_full:
+        movf MIN1_H,f
+        btfss STATUS,Z
+        goto ch1_to_l3
+        movlw T_100
+        subwf MIN1_L,w
+        btfss STATUS,C
+        goto ch2_tcheck
+        goto ch1_to_l3
+ch1_half:
+        movf MIN1_H,f
+        btfss STATUS,Z
+        goto ch1_to_l3
+        movlw T_50
+        subwf MIN1_L,w
+        btfss STATUS,C
+        goto ch2_tcheck
+ch1_to_l3:
+        movlw LEVEL3
+        movwf DUTY1
+        clrf MIN1_L
+        clrf MIN1_H
+        goto ch2_tcheck
+
+        ; ---- LED2: same thresholds, MIN2 ----
+ch2_tcheck:
+        movf DUTY2,f
+        btfsc STATUS,Z
+        goto timer_done
+        movf DUTY2,w
+        xorlw FULL
+        btfsc STATUS,Z
+        goto ch2_full
+        movf DUTY2,w
+        xorlw HALF
+        btfsc STATUS,Z
+        goto ch2_half
+        movlw T_20H_H
+        subwf MIN2_H,w
+        btfss STATUS,C
+        goto timer_done
+        movf MIN2_H,w
+        xorlw T_20H_H
+        btfss STATUS,Z
+        goto ch2_l3_exp
+        movlw T_20H_L
+        subwf MIN2_L,w
+        btfss STATUS,C
+        goto timer_done
+ch2_l3_exp:
+        clrf DUTY2
+        clrf MIN2_L
+        clrf MIN2_H
+        goto timer_done
+ch2_full:
+        movf MIN2_H,f
+        btfss STATUS,Z
+        goto ch2_to_l3
+        movlw T_100
+        subwf MIN2_L,w
+        btfss STATUS,C
+        goto timer_done
+        goto ch2_to_l3
+ch2_half:
+        movf MIN2_H,f
+        btfss STATUS,Z
+        goto ch2_to_l3
+        movlw T_50
+        subwf MIN2_L,w
+        btfss STATUS,C
+        goto timer_done
+ch2_to_l3:
+        movlw LEVEL3
+        movwf DUTY2
+        clrf MIN2_L
+        clrf MIN2_H
+timer_done:
+        ENDIF
 
 ; ==========================================================================
 ; SLEEP variant only: enter SLEEP in the true all-off state.
