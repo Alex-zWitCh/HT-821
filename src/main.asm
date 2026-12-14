@@ -3,12 +3,12 @@
 ;
 ; This single source builds two variants (selected by gpasm -D options):
 ;
-;   BASE  (no -D): GP1 = status LED, GP2 = button 2, no sleep, stepping on.
+;   BASE  (no -D): GP1 = red LED, GP2 = button 2, no sleep, stepping on.
 ;   SLEEP (-DOPT_SWAP -DOPT_SLEEP -DOPT_NOSTEP -DOPT_HOLD800):
 ;         GP1 and GP2 are SWAPPED so that BOTH buttons sit on pins with the
 ;         internal weak pull-up and with wake-up-on-pin-change (GP0/GP1/GP3):
-;             GP1 = button 2 (was status LED)
-;             GP2 = status LED (was button 2)
+;             GP1 = button 2 (was red LED)
+;             GP2 = red LED (was button 2)
 ;         In the all-off state the MCU is put to SLEEP. A pin change on
 ;         GP1/GP3 produces a wake-up RESET (GPWUF=1, see DS41236E sleep
 ;         section), so the firmware restarts, re-reads the held button and
@@ -19,8 +19,8 @@
 ; Pin usage (BASE / SLEEP):
 ;   GP5 out : LED1 low-side N-MOSFET (1 = on), software PWM   (both)
 ;   GP0 out : LED2 power            (1 = on), software PWM    (both)
-;   GP1 out : status LED             / button 2 (active low)
-;   GP2 in  : button 2 (active low)  / status LED
+;   GP1 out : red LED             / button 2 (active low)
+;   GP2 in  : button 2 (active low)  / red LED
 ;   GP3 in  : button 1 for LED1 (active low, input-only pin)  (both)
 ;   GP4 out : unused, driven low                              (both)
 ;
@@ -59,12 +59,12 @@ HOLD800 equ 0
         ENDIF
 
 ; ---- pin bit assignment (depends on the SWAP option) --------------------
-STATUS_BIT equ 1 + SWAP          ; status LED: GP1 (BASE) or GP2 (SLEEP)
+RED_BIT equ 1 + SWAP          ; red LED: GP1 (BASE) or GP2 (SLEEP)
 BTN1_BIT   equ 3                 ; LED1 button: GP3, always input-only
 BTN2_BIT   equ 2 - SWAP          ; LED2 button: GP2 (BASE) or GP1 (SLEEP)
 
 ; ---- init constants derived from the options ---------------------------
-; TRIS inputs are the two buttons; GP4 and all LED/status pins are outputs.
+; TRIS inputs are the two buttons; GP4 and all LED/red-LED pins are outputs.
 TRIS_VAL   equ 0x0C - 0x02*SWAP  ; 0x0C (BASE) or 0x0A (SLEEP)
 ; OPTION: bit7 GPWU (0 = wake on change enabled), bit6 GPPU (0 = pull-ups
 ; on GP0/GP1/GP3), T0CS=0, PSA=0, prescaler 1:256. TMR0 is unused.
@@ -77,7 +77,7 @@ C1      equ 0x09
 C2      equ 0x0A
 T       equ 0x0B
 FRAME   equ 0x0C
-MODE    equ 0x0D
+REDMODE equ 0x0D
 TMP     equ 0x0E
 RAW1    equ 0x0F
 RAW2    equ 0x10
@@ -131,7 +131,7 @@ DBL_T   equ 0x4D     ; ~300 ms double-click window
         clrf C2
         clrf T
         clrf FRAME
-        clrf MODE
+        clrf REDMODE
         clrf TMP
         clrf RAW1
         clrf RAW2
@@ -261,12 +261,12 @@ b1_re_short:
         movwf DUTY1
         goto b1_state
 b1_re_first:
-        ; First short click. In status mode any short press leaves status
-        ; mode and returns to the all-off state.
-        btfss MODE,0
+        ; First short click. In red-light mode any short press leaves the
+        ; red-light mode and returns to the all-off state.
+        btfss REDMODE,0
         goto b1_re_normal
-        bcf MODE,0
-        bcf GPIO,STATUS_BIT
+        bcf REDMODE,0
+        bcf GPIO,RED_BIT
         bcf FL1,F_PEND
         bcf FL1,F_SEC
         bcf FL2,F_PEND
@@ -298,12 +298,12 @@ b1_state:
         btfss STATUS,C
         goto b1_check_step
         bsf FL1,F_HOLD
-        btfsc MODE,0            ; long presses ignored in status mode
+        btfsc REDMODE,0            ; long presses ignored in red-light mode
         goto b1_check_step
 
         movf DUTY1,f
         btfsc STATUS,Z
-        goto b1_hold_off        ; channel is OFF -> maybe enter status mode
+        goto b1_hold_off        ; channel is OFF -> maybe enter red-light mode
         ; ---- channel is ON: long-press action ----
         IF NOSTEP
         ; SLEEP variant: set a fixed ~3% level once. F_STEP stays clear so
@@ -320,14 +320,14 @@ b1_state:
         ENDIF
         goto b1_check_step
 b1_hold_off:
-        ; Channel is off. Enter status mode only when the OTHER channel is
+        ; Channel is off. Enter red-light mode only when the OTHER channel is
         ; also off (true all-off state); otherwise the hold is ignored.
         movf DUTY2,f
         btfss STATUS,Z
         goto b1_check_step
-        bsf MODE,0
-        bsf GPIO,STATUS_BIT
-        ; Entering status mode cancels pending clicks and stepping.
+        bsf REDMODE,0
+        bsf GPIO,RED_BIT
+        ; Entering red-light mode cancels pending clicks and stepping.
         bcf FL1,F_PEND
         bcf FL1,F_SEC
         bcf FL2,F_PEND
@@ -371,11 +371,11 @@ b1_pending:
         goto b1_done
         bcf FL1,F_PEND
         clrf AGE1
-        btfss MODE,0
+        btfss REDMODE,0
         goto b1_single
-        ; Safety: resolving a click while in status mode leaves status mode.
-        bcf MODE,0
-        bcf GPIO,STATUS_BIT
+        ; Safety: resolving a click while in red-light mode leaves red-light mode.
+        bcf REDMODE,0
+        bcf GPIO,RED_BIT
         goto b1_done
 b1_single:
         ; Single click toggles the channel: off -> 50%, on -> off.
@@ -441,10 +441,10 @@ b2_re_short:
         movwf DUTY2
         goto b2_state
 b2_re_first:
-        btfss MODE,0
+        btfss REDMODE,0
         goto b2_re_normal
-        bcf MODE,0
-        bcf GPIO,STATUS_BIT
+        bcf REDMODE,0
+        bcf GPIO,RED_BIT
         bcf FL1,F_PEND
         bcf FL1,F_SEC
         bcf FL2,F_PEND
@@ -475,7 +475,7 @@ b2_state:
         btfss STATUS,C
         goto b2_check_step
         bsf FL2,F_HOLD
-        btfsc MODE,0
+        btfsc REDMODE,0
         goto b2_check_step
 
         movf DUTY2,f
@@ -496,8 +496,8 @@ b2_hold_off:
         movf DUTY1,f
         btfss STATUS,Z
         goto b2_check_step
-        bsf MODE,0
-        bsf GPIO,STATUS_BIT
+        bsf REDMODE,0
+        bsf GPIO,RED_BIT
         bcf FL1,F_PEND
         bcf FL1,F_SEC
         bcf FL2,F_PEND
@@ -539,10 +539,10 @@ b2_pending:
         goto b2_done
         bcf FL2,F_PEND
         clrf AGE2
-        btfss MODE,0
+        btfss REDMODE,0
         goto b2_single
-        bcf MODE,0
-        bcf GPIO,STATUS_BIT
+        bcf REDMODE,0
+        bcf GPIO,RED_BIT
         goto b2_done
 b2_single:
         movf DUTY2,f
@@ -559,16 +559,16 @@ b2_done:
 ; ==========================================================================
 ; SLEEP variant only: enter SLEEP in the true all-off state.
 ;
-; Conditions: normal mode (no status LED), both PWM duties zero, no click
+; Conditions: normal mode (no red LED), both PWM duties zero, no click
 ; waiting for its double-click window, and both buttons physically released
 ; (read straight from the pins, so the press that just woke us keeps the CPU
 ; awake until it has been processed). A pin change on GP1/GP3 then produces
 ; a wake-up reset (GPWUF), which restarts this program from address 0.
 ; ==========================================================================
         IF SLEEPMODE
-        movf MODE,w
+        movf REDMODE,w
         btfss STATUS,Z
-        goto frame_start        ; status LED on -> not off
+        goto frame_start        ; red LED on -> not off
         movf DUTY1,f
         btfss STATUS,Z
         goto frame_start        ; LED1 on

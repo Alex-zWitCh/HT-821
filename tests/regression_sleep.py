@@ -41,10 +41,10 @@ check("S1 off state reaches SLEEP", c < 20000, "cycle=%d" % c)
 rows = run_scenario(COD,
     [(1000000,0),(1150000,1),(2300000,0),(4000000,1)], [],
     [100,1200,1600,3000,3300,4200],
-    btn2_bit=1, status_bit=2, extra_breaks=("sleep_now",))
+    btn2_bit=1, red_bit=2, extra_breaks=("sleep_now",))
 check("S2 asleep / all off at startup",
       at(rows,100)["d1"]==0 and at(rows,100)["d2"]==0 and at(rows,100)["mode"]==0
-      and at(rows,100)["status"]==0)
+      and at(rows,100)["red"]==0)
 check("S3 wake click still pending at 1.2 s", at(rows,1200)["d1"]==0x00)
 check("S4 wake click -> LED1 50%", at(rows,1600)["d1"]==0x40)
 check("S5 on-state hold is 800 ms (not yet at 3.0 s)", at(rows,3000)["d1"]==0x40)
@@ -55,21 +55,21 @@ check("S7 no stepping after 3%", at(rows,4200)["d1"]==0x04,
 
 # S8: button 2 lives on GP1 now and can wake the part.
 rows = run_scenario(COD, [], [(1000000,0),(1150000,1)],
-    [100,1600], btn2_bit=1, status_bit=2, extra_breaks=("sleep_now",))
+    [100,1600], btn2_bit=1, red_bit=2, extra_breaks=("sleep_now",))
 check("S8 B2 on GP1 wakes and toggles LED2",
-      at(rows,1600)["d2"]==0x40 and at(rows,1600)["d1"]==0 and at(rows,1600)["status"]==0)
+      at(rows,1600)["d2"]==0x40 and at(rows,1600)["d1"]==0 and at(rows,1600)["red"]==0)
 
-# S9: hold from off -> status mode on GP2; short B2 exits; holds in status ignored.
+# S9: hold from off -> red-light mode on GP2; short B2 exits; holds ignored.
 rows = run_scenario(COD,
     [(1000000,0),(2000000,1)],
     [(2300000,0),(2450000,1)],
-    [100,1900,2100,2600], btn2_bit=1, status_bit=2, extra_breaks=("sleep_now",))
-check("S9a hold from off -> status LED on GP2",
-      at(rows,1900)["mode"]==1 and at(rows,1900)["status"]==1)
+    [100,1900,2100,2600], btn2_bit=1, red_bit=2, extra_breaks=("sleep_now",))
+check("S9a hold from off -> red LED on GP2",
+      at(rows,1900)["mode"]==1 and at(rows,1900)["red"]==1)
 check("S9b release of entry-hold ignored",
-      at(rows,2100)["mode"]==1 and at(rows,2100)["status"]==1)
-check("S9c B2 short click exits status mode",
-      at(rows,2600)["mode"]==0 and at(rows,2600)["status"]==0)
+      at(rows,2100)["mode"]==1 and at(rows,2100)["red"]==1)
+check("S9c B2 short click exits red-light mode",
+      at(rows,2600)["mode"]==0 and at(rows,2600)["red"]==0)
 
 # S10: PWM still works after a wake reset (GP5 and GP0).
 def pwm_ok(name, tr):

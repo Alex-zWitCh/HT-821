@@ -71,7 +71,7 @@ def make_stim(events, name):
     return ("stimulus asynchronous_stimulus initial_state 1 start_cycle 0 "
             "period 100000000 {%s} name %s end" % (ev, name))
 
-def run_scenario(cod, b1_events, b2_events, samples_ms, btn2_bit=2, status_bit=1,
+def run_scenario(cod, b1_events, b2_events, samples_ms, btn2_bit=2, red_bit=1,
                  extra_breaks=()):
     g = G()
     try:
@@ -90,7 +90,7 @@ def run_scenario(cod, b1_events, b2_events, samples_ms, btn2_bit=2, status_bit=1
             run_until(g, ms*1000)
             d1 = g.reg(0x07); d2 = g.reg(0x08); md = g.reg(0x0D); gp = g.reg(0x06)
             rows.append(dict(t=ms, d1=d1, d2=d2, mode=md,
-                             status=(gp>>status_bit)&1, gp1=(gp>>1)&1,
+                             red=(gp>>red_bit)&1, gp1=(gp>>1)&1,
                              gp2=(gp>>2)&1))
         return rows
     finally:
@@ -100,10 +100,10 @@ def show(name, rows):
     print("=== %s ===" % name)
     prev = None
     for r in rows:
-        cur = (r["d1"], r["d2"], r["mode"], r["status"])
+        cur = (r["d1"], r["d2"], r["mode"], r["red"])
         if cur != prev:
-            print("  t=%4dms d1=0x%02X d2=0x%02X mode=%d status=%d" %
-                  (r["t"], r["d1"], r["d2"], r["mode"], r["status"]))
+            print("  t=%4dms d1=0x%02X d2=0x%02X mode=%d red=%d" %
+                  (r["t"], r["d1"], r["d2"], r["mode"], r["red"]))
             prev = cur
 
 def measure_pwm(cod, b1_events, b2_events, start_ms, end_ms, bit=5, btn2_bit=2):

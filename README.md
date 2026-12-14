@@ -18,7 +18,7 @@ BASE:
 | Pin | Dir | Function |
 |-----|-----|----------|
 | GP0 | out | LED2 power (1 = on), PWM |
-| GP1 | out | status LED transistor |
+| GP1 | out | red LED transistor |
 | GP2 | in  | button 2 -> LED2 (active low) |
 | GP3 | in  | button 1 -> LED1 (active low, input-only pin) |
 | GP4 | out | unused, low |
@@ -30,13 +30,13 @@ SLEEP (GP1 and GP2 swapped):
 |-----|-----|----------|
 | GP0 | out | LED2 power (1 = on), PWM |
 | GP1 | in  | button 2 -> LED2 (active low, internal pull-up, wake) |
-| GP2 | out | status LED transistor |
+| GP2 | out | red LED transistor |
 | GP3 | in  | button 1 -> LED1 (active low, internal pull-up, wake) |
 | GP4 | out | unused, low |
 | GP5 | out | LED1 low-side N-MOSFET, PWM |
 
 The swap moves button 2 from GP2 (no internal pull-up, no wake) to GP1 and
-moves the status LED to GP2. Both buttons then use the internal weak pull-ups
+moves the red LED to GP2. Both buttons then use the internal weak pull-ups
 enabled by `OPTION` and both pins (GP1, GP3) support wake-up on pin change.
 
 ## Behaviour
@@ -54,10 +54,10 @@ Per channel (button / LED pair), normal mode:
   - SLEEP (800 ms): if the channel is on -> set a fixed `LEVEL3 = 4/128`
     (~3.1%) once. Stepping is disabled (`OPT_NOSTEP`): F_STEP is never set, so
     the stepping code is still assembled but unreachable.
-  - If both channels are off -> long press enters status mode (status LED on).
+  - If both channels are off -> long press enters red-light mode (red LED on).
   - If the other channel is on but this one is off -> hold is ignored.
 
-Status mode: any short press on either button turns the status LED off and
+Red-light mode: any short press on either button turns the red LED off and
 returns to the all-off state; holds are ignored.
 
 ## SLEEP variant: sleep and wake
@@ -103,8 +103,8 @@ make test           # base + sleep regression in gpsim
 
 - `tests/regression.py` (BASE): 27 checks, all pass.
 - `tests/regression_sleep.py` (SLEEP): sleep entry, wake by GP3 and GP1,
-  short click -> 50%, 800 ms hold -> fixed 3% with no stepping, status mode on
-  GP2, status exit, and 50% PWM after a wake reset. All pass.
+  short click -> 50%, 800 ms hold -> fixed 3% with no stepping, red-light mode on
+  GP2, red-light-mode exit, and 50% PWM after a wake reset. All pass.
 
 ## Commit-tagged release binaries
 
