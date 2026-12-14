@@ -1,95 +1,129 @@
-# PIC12F508: two LEDs, soft PWM, click / double-click / hold
+# PIC12F508: two LEDs, software PWM, click / double-click / long press
 
-Firmware: `build/firmware.hex` (327 / 512 program words, 20 GPR).
-Toolchain: `gpasm` 1.5.2, simulated with `gpsim` 0.32.1.
+One source file (`src/main.asm`) builds two firmware variants selected with
+`gpasm -D` compile-time options:
 
-## Pin map
+| Variant | Options | Purpose |
+|---------|---------|---------|
+| BASE  | none | Original behaviour, no sleep, stepping enabled |
+| SLEEP | `-DOPT_SWAP=1 -DOPT_SLEEP=1 -DOPT_NOSTEP=1 -DOPT_HOLD800=1` | GP1/GP2 swapped, SLEEP in the off state, fixed 3% on long press |
+
+Toolchain: `gpasm` 1.5.2, `gpsim` 0.32.1. Firmware sizes: BASE 327 words,
+SLEEP 350 words (of 512). GPR: 0x07..0x1A.
+
+## Pin maps
+
+BASE:
 
 | Pin | Dir | Function |
 |-----|-----|----------|
-| GP0 | out | LED2 power (1 = on), software PWM |
-| GP1 | out | status-LED transistor (1 = on) |
-| GP2 | in  | button for LED2 (active low) |
-| GP3 | in  | button for LED1 (active low, input-only pin) |
-| GP4 | out | unused, driven low |
-| GP5 | out | LED1 low-side N-MOSFET (1 = on), software PWM |
+| GP0 | out | LED2 power (1 = on), PWM |
+| GP1 | out | status LED transistor |
+| GP2 | in  | button 2 -> LED2 (active low) |
+| GP3 | in  | button 1 -> LED1 (active low, input-only pin) |
+| GP4 | out | unused, low |
+| GP5 | out | LED1 low-side N-MOSFET, PWM |
 
-GPR map: DUTY1=0x07, DUTY2=0x08, C1=0x09, C2=0x0A, T=0x0B, FRAME=0x0C,
-MODE=0x0D, TMP=0x0E, RAW1=0x0F, RAW2=0x10, S1=0x11, DB1=0x12, AGE1=0x13,
-FL1=0x14, ST1=0x15, S2=0x16, DB2=0x17, AGE2=0x18, FL2=0x19, ST2=0x1A.
+SLEEP (GP1 and GP2 swapped):
+
+| Pin | Dir | Function |
+|-----|-----|----------|
+| GP0 | out | LED2 power (1 = on), PWM |
+| GP1 | in  | button 2 -> LED2 (active low, internal pull-up, wake) |
+| GP2 | out | status LED transistor |
+| GP3 | in  | button 1 -> LED1 (active low, internal pull-up, wake) |
+| GP4 | out | unused, low |
+| GP5 | out | LED1 low-side N-MOSFET, PWM |
+
+The swap moves button 2 from GP2 (no internal pull-up, no wake) to GP1 and
+moves the status LED to GP2. Both buttons then use the internal weak pull-ups
+enabled by `OPTION` and both pins (GP1, GP3) support wake-up on pin change.
 
 ## Behaviour
 
-Duty is stored as 0..128: `0` = off, `128` = constant on (true 100%),
-`64` = 50%.
+Duty is 0..128: `0` = off, `128` = constant on (true 100%), `64` = 50%.
 
-Per channel (button / LED pair), in normal mode:
+Per channel (button / LED pair), normal mode:
 
-- Single click toggles: off -> 50%, on -> off. A single click is resolved
-  after a ~300 ms double-click window.
-- Double click within the window -> 100% (constant high).
-- Press and hold (>= ~500 ms):
-  - if this channel is on -> set 2% and step every ~800 ms through six
-    levels: 3, 28, 53, 78, 103, 128 of 128 (about 2.3, 21.9, 41.4, 60.9,
-    80.5, 100 %);
-  - if both channels are off -> enter GP1 status mode (GP1 high);
-  - if the other channel is on and this one is off -> ignored.
+- Single click toggles: off -> 50%, on -> off (resolved after a ~300 ms
+  double-click window).
+- Double click -> 100%.
+- Long press:
+  - BASE (500 ms): if the channel is on -> start at ~2% and step through six
+    levels 3, 28, 53, 78, 103, 128 (~2, 22, 41, 61, 80, 100 %) every ~800 ms.
+  - SLEEP (800 ms): if the channel is on -> set a fixed `LEVEL3 = 4/128`
+    (~3.1%) once. Stepping is disabled (`OPT_NOSTEP`): F_STEP is never set, so
+    the stepping code is still assembled but unreachable.
+  - If both channels are off -> long press enters status mode (status LED on).
+  - If the other channel is on but this one is off -> hold is ignored.
 
-GP1 status mode:
+Status mode: any short press on either button turns the status LED off and
+returns to the all-off state; holds are ignored.
 
-- Any short press on either button turns GP1 off and returns to all-off.
-- Holds are ignored.
-- Entering GP1 cancels pending clicks on both buttons.
+## SLEEP variant: sleep and wake
 
-Debounce requires 4 consecutive identical ticks (~15.6 ms). Timing is derived
-from software PWM frames (tick = 2 frames), no interrupts and no TMR0 use.
+When the device is truly off (normal mode, both duties 0, no click waiting,
+and both buttons released both at the raw pin and in the debounced state) the
+firmware executes `SLEEP`.
 
-## PWM frequency
+On PIC12F508 a pin change on GP0/GP1/GP3 while sleeping produces a **wake-up
+reset** (GPWUF=1, DS41236E sleep section), not a continuation. The firmware
+therefore restarts from address 0, re-reads the still-held button and acts.
+The sleep guard also checks the debounced button state so that the device does
+not fall asleep in the short window between a physical release and the
+debounced release edge (otherwise a short click could be lost).
+
+Wake was verified in gpsim for both buttons: GP3 (button 1) and GP1 (button 2).
+
+## PWM
 
 Frame = 128 software ticks, measured 1931 instruction cycles at 4 MHz
-(about 518 Hz). Including the housekeeping gaps, the measured GP5/GP0 period
-is about 1945 cycles (about 514 Hz). At the minimum level (3/128) the pin is
-high for 42 cycles per period at about 513 Hz, so flicker is not visible.
-100% keeps the pin continuously high (no transitions).
+(~518 Hz). With the housekeeping gaps the measured period is ~1945 cycles
+(~514 Hz). At the smallest level the pin is high for ~42 cycles per period
+(~512 Hz), so no visible flicker. 100% is continuous high (no transitions).
 
 ## Build
 
 ```sh
-make build
-# or: gpasm -p12f508 -o build/firmware.hex src/main.asm
+make build          # build/base.hex and build/sleep.hex (+ .lst/.cod)
+# or explicitly:
+gpasm -p12f508 -o build/base.hex src/main.asm
+gpasm -p12f508 -DOPT_SWAP=1 -DOPT_SLEEP=1 -DOPT_NOSTEP=1 -DOPT_HOLD800=1 \
+      -o build/sleep.hex src/main.asm
 ```
 
-Produces `build/firmware.hex`, `firmware.lst`, `firmware.cod`.
-Config word = 0x0FEA (`_IntRC_OSC & _WDT_OFF & _MCLRE_OFF & _CP_OFF`),
-factory calibration word 0x1FF is not written.
+Config word = 0x0FEA (`_IntRC_OSC & _WDT_OFF & _MCLRE_OFF & _CP_OFF`); factory
+calibration word 0x1FF is never written.
 
-## Simulation / regression
+## Tests
 
 ```sh
-make test
+make test           # base + sleep regression in gpsim
 ```
 
-`tests/regression.py` drives GP2/GP3 with gpsim stimuli and checks DUTY/MODE
-registers and the GP1/GP5/GP0 pins. All 27 checks pass:
+- `tests/regression.py` (BASE): 27 checks, all pass.
+- `tests/regression_sleep.py` (SLEEP): sleep entry, wake by GP3 and GP1,
+  short click -> 50%, 800 ms hold -> fixed 3% with no stepping, status mode on
+  GP2, status exit, and 50% PWM after a wake reset. All pass.
 
-- single click -> 50%, repeat -> off;
-- double click -> 100% (pin stays high);
-- hold -> 2% then +25 every exactly 800 ms up to 100%;
-- hold from all-off enters GP1; release of that hold ignored; hold in GP1
-  ignored; short click exits GP1 (tested on both buttons);
-- hold of the off-channel while the other is on is ignored;
-- LED2 follows the same click/hold/step path;
-- PWM: 50% high 957 cycles / period ~1945 cycles (~514 Hz),
-  2% high 42 cycles (~512.7 Hz), off stays low.
+## Commit-tagged release binaries
+
+After committing, build artifacts whose names contain the commit hash:
+
+```sh
+make release
+# -> build/firmware-base-<sha>.hex, build/firmware-sleep-<sha>.hex
+```
+
+`build/` is ignored by git; the binaries are kept on disk named by commit.
 
 ## Assumptions / notes
 
-- Buttons are wired active-low (to GND). GP3 uses the internal weak pull-up
-  enabled by `OPTION=0x87`. GP2 has no internal pull-up on PIC12F508, so an
-  external pull-up to VDD is required; without it the pin floats and the
-  firmware may treat button 2 as held at power-up.
-- A short press action is delayed by the ~300 ms double-click window.
-- "Off mode" for GP1 entry is interpreted as both channels off.
-- Simulation verifies logic and instruction-cycle timing only; it does not
-  prove electrical properties, real oscillator accuracy, or debounce with a
-  physical switch.
+- Buttons are active-low to GND. In SLEEP both use internal pull-ups; in BASE
+  GP2 needs an external pull-up because PIC12F508 has no internal pull-up on
+  GP2.
+- A single-click action is delayed by the ~300 ms double-click window.
+- `OPTION=0x87` (BASE) / `0x07` (SLEEP): GPWU enables wake-on-change only in
+  SLEEP; GPPU=0 enables the GP0/GP1/GP3 weak pull-ups in both.
+- Simulation verifies logic and instruction-cycle timing, not electrical
+  behaviour, oscillator accuracy, or real switch bounce.

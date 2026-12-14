@@ -1,19 +1,76 @@
-; PIC12F508 - two LEDs with soft-PWM, click / double-click / hold control,
-; and a GP1 status-LED mode.
+; ==========================================================================
+; PIC12F508 - two LEDs, software PWM, click / double-click / long-press.
 ;
-; GP5 out : LED1 low-side N-MOSFET  (1 = LED1 on), PWM
-; GP0 out : LED2 power              (1 = LED2 on), PWM
-; GP1 out : status LED transistor   (1 = on)
-; GP3 in  : button for LED1 (active low)
-; GP2 in  : button for LED2 (active low)
+; This single source builds two variants (selected by gpasm -D options):
 ;
-; Duty is 0..128: 0 = off, 128 = constant on (true 100%), 64 = 50%.
-; Hold steps: 3,28,53,78,103,128  (~2..100% in 6 steps).
+;   BASE  (no -D): GP1 = status LED, GP2 = button 2, no sleep, stepping on.
+;   SLEEP (-DOPT_SWAP -DOPT_SLEEP -DOPT_NOSTEP -DOPT_HOLD800):
+;         GP1 and GP2 are SWAPPED so that BOTH buttons sit on pins with the
+;         internal weak pull-up and with wake-up-on-pin-change (GP0/GP1/GP3):
+;             GP1 = button 2 (was status LED)
+;             GP2 = status LED (was button 2)
+;         In the all-off state the MCU is put to SLEEP. A pin change on
+;         GP1/GP3 produces a wake-up RESET (GPWUF=1, see DS41236E sleep
+;         section), so the firmware restarts, re-reads the held button and
+;         acts on it. Stepping is disabled; a long press on an ON channel
+;         sets a fixed ~3% level. The stepping code is still assembled but
+;         is unreachable because F_STEP is never set.
+;
+; Pin usage (BASE / SLEEP):
+;   GP5 out : LED1 low-side N-MOSFET (1 = on), software PWM   (both)
+;   GP0 out : LED2 power            (1 = on), software PWM    (both)
+;   GP1 out : status LED             / button 2 (active low)
+;   GP2 in  : button 2 (active low)  / status LED
+;   GP3 in  : button 1 for LED1 (active low, input-only pin)  (both)
+;   GP4 out : unused, driven low                              (both)
+;
+; Duty values are 0..128: 0 = off, 128 = constant on (true 100%), 64 = 50%.
+; ==========================================================================
 
         #include <p12f508.inc>
         __CONFIG _IntRC_OSC & _WDT_OFF & _MCLRE_OFF & _CP_OFF
 
-; ---- GPR map --------------------------------------------------------------
+; ---- compile-time variant options ---------------------------------------
+; These IFDEF blocks translate the presence of a -D macro into an internal
+; numeric symbol. Using a *different* symbol name (not OPT_xxx) avoids the
+; gpasm restriction on redefining a -D macro inside a conditional block.
+        IFDEF OPT_SWAP
+SWAP    equ 1
+        ELSE
+SWAP    equ 0
+        ENDIF
+
+        IFDEF OPT_SLEEP
+SLEEPMODE equ 1
+        ELSE
+SLEEPMODE equ 0
+        ENDIF
+
+        IFDEF OPT_NOSTEP
+NOSTEP  equ 1
+        ELSE
+NOSTEP  equ 0
+        ENDIF
+
+        IFDEF OPT_HOLD800
+HOLD800 equ 1
+        ELSE
+HOLD800 equ 0
+        ENDIF
+
+; ---- pin bit assignment (depends on the SWAP option) --------------------
+STATUS_BIT equ 1 + SWAP          ; status LED: GP1 (BASE) or GP2 (SLEEP)
+BTN1_BIT   equ 3                 ; LED1 button: GP3, always input-only
+BTN2_BIT   equ 2 - SWAP          ; LED2 button: GP2 (BASE) or GP1 (SLEEP)
+
+; ---- init constants derived from the options ---------------------------
+; TRIS inputs are the two buttons; GP4 and all LED/status pins are outputs.
+TRIS_VAL   equ 0x0C - 0x02*SWAP  ; 0x0C (BASE) or 0x0A (SLEEP)
+; OPTION: bit7 GPWU (0 = wake on change enabled), bit6 GPPU (0 = pull-ups
+; on GP0/GP1/GP3), T0CS=0, PSA=0, prescaler 1:256. TMR0 is unused.
+OPTION_VAL equ 0x87 - 0x80*SLEEPMODE ; 0x87 (BASE) or 0x07 (SLEEP)
+
+; ---- GPR map (0x07..0x1A, all inside the 0x07..0x1F GPR window) ---------
 DUTY1   equ 0x07
 DUTY2   equ 0x08
 C1      equ 0x09
@@ -35,32 +92,39 @@ AGE2    equ 0x18
 FL2     equ 0x19
 ST2     equ 0x1A
 
-; ---- flags ---------------------------------------------------------------
-F_HOLD  equ 0
-F_STEP  equ 1
-F_PEND  equ 2
-F_SEC   equ 3
+; ---- per-button flag bits ----------------------------------------------
+F_HOLD  equ 0        ; long-press action already executed for this press
+F_STEP  equ 1        ; stepping active (never set when NOSTEP=1)
+F_PEND  equ 2        ; short click waiting for the double-click window
+F_SEC   equ 3        ; current press is a candidate second click
 
-; ---- constants -----------------------------------------------------------
-FULL    equ 0x80
-HALF    equ 0x40
-STEP0   equ 0x03
-STEPINC equ 0x19
+; ---- levels ------------------------------------------------------------
+FULL    equ 0x80     ; 128/128 = constant on (true 100%)
+HALF    equ 0x40     ; 64/128 = 50%
+LEVEL3  equ 0x04     ; 4/128 ~= 3.1% (SLEEP variant long-press level)
+STEP0   equ 0x03     ; 3/128 ~= 2.3% (BASE stepping start, ~2%)
+STEPINC equ 0x19     ; +25 per step -> 3,28,53,78,103,128 in 6 levels
 
+; ---- timing (one tick = TICKFR PWM frames; measured 1 tick ~3.9 ms) ----
 TICKFR  equ 0x02
-DEB_N   equ 0x04
-HOLD_T  equ 0x80
-STEP_T  equ 0xCD
-DBL_T   equ 0x4D
+DEB_N   equ 0x04     ; 4 ticks ~15.6 ms debounce
+HOLD_T  equ 0x80 + 0x4D*HOLD800 ; 500 ms (BASE) or ~800 ms (SLEEP)
+STEP_T  equ 0xCD     ; ~800 ms per stepping level (used only when stepping on)
+DBL_T   equ 0x4D     ; ~300 ms double-click window
 
         org 0x000
+; ------------------------------------------------------------------------
+; Reset / wake-up vector. After a power-on or a pin-change wake reset, W
+; holds the factory oscillator calibration, so save it first.
+; ------------------------------------------------------------------------
         movwf OSCCAL
-        movlw 0x87              ; pull-ups on GP0/1/3, TMR0 prescaler 1:256
+        movlw OPTION_VAL
         option
-        movlw 0x0C              ; GP2,GP3 input; GP0,GP1,GP4,GP5 output
+        movlw TRIS_VAL
         tris GPIO
         clrf GPIO
 
+; All GPR contents are undefined after reset; initialise every variable.
         clrf DUTY1
         clrf DUTY2
         clrf C1
@@ -83,24 +147,38 @@ DBL_T   equ 0x4D
         clrf ST2
 
 ; ==========================================================================
+; Software PWM frame.
+;
+; Each frame is 128 instruction-loop iterations (~1931 cycles -> ~518 Hz).
+; For every channel a down-counter is loaded with the duty (0..128) and the
+; output is held high while the counter is non-zero:
+;   duty=0   -> output stays low the whole frame (off)
+;   duty=64  -> high for 64 of 128 ticks (50%)
+;   duty=128 -> counter never reaches 0, output stays high (true 100%)
+; A small housekeeping gap runs every second frame (tick) and keeps the
+; effective PWM period around 1945 cycles (~514 Hz); at the 3/128 level the
+; pin is high ~42 cycles per period, still ~513 Hz, so no visible flicker.
+; ==========================================================================
 frame_start:
         movf DUTY1,w
         movwf C1
         movf DUTY2,w
         movwf C2
-        movlw 0x80
+        movlw 0x80              ; 128 PWM ticks per frame
         movwf T
 
 pwm_loop:
-        movf C1,f
+        ; ---- channel 1: GP5 (LED1 low-side) ----
+        movf C1,f               ; sets Z if the counter reached 0
         btfss STATUS,Z
         goto pwm1_hi
-        bcf GPIO,5
+        bcf GPIO,5              ; duty exhausted -> output low
         goto pwm1_done
 pwm1_hi:
         decf C1,f
-        bsf GPIO,5
+        bsf GPIO,5              ; still within duty -> output high
 pwm1_done:
+        ; ---- channel 2: GP0 (LED2 power) ----
         movf C2,f
         btfss STATUS,Z
         goto pwm2_hi
@@ -113,6 +191,7 @@ pwm2_done:
         decfsz T,f
         goto pwm_loop
 
+; ---- frame complete: divide frames down to the ~3.9 ms control tick ----
         incf FRAME,f
         movf FRAME,w
         xorlw TICKFR
@@ -121,34 +200,41 @@ pwm2_done:
         clrf FRAME
 
 ; ==========================================================================
+; One control tick: debounce and gesture processing for both buttons.
+; The two blocks are structurally identical; only the registers, pin bits
+; and the "other channel" differ.
+; ==========================================================================
 tick_entry:
-; ---------------- button 1 (GP3, LED1) ------------------------------------
+; ---------------- button 1: GP3 -> LED1 ----------------------------------
+        ; Raw sample, active low: RAW1 = 1 when the pin is low (pressed).
         clrw
-        btfss GPIO,3
+        btfss GPIO,BTN1_BIT
         movlw 1
         movwf RAW1
 
+        ; Debounce: accept a level only after DEB_N equal consecutive samples.
         movf RAW1,w
-        subwf S1,w
+        subwf S1,w              ; W = S1 - RAW1, Z set when equal
         btfsc STATUS,Z
         goto b1_same
         incf DB1,f
         movlw DEB_N
-        subwf DB1,w
+        subwf DB1,w             ; C=1 when DB1 >= DEB_N
         btfss STATUS,C
-        goto b1_state
+        goto b1_state           ; not stable yet
         movf RAW1,w
-        movwf S1
+        movwf S1                ; accept the new stable level
         clrf DB1
         movf S1,w
         btfsc STATUS,Z
-        goto b1_rel_edge
+        goto b1_rel_edge        ; stable level 0 -> release edge
 
+        ; ---- press edge ----
         clrf AGE1
         bcf FL1,F_HOLD
-        btfss FL1,F_PEND
+        btfss FL1,F_PEND        ; was a click waiting for a second?
         goto b1_pe_nopend
-        bcf FL1,F_PEND
+        bcf FL1,F_PEND          ; yes: this press may complete a double click
         bsf FL1,F_SEC
         goto b1_state
 b1_pe_nopend:
@@ -157,7 +243,8 @@ b1_pe_nopend:
 
 b1_rel_edge:
         btfss FL1,F_HOLD
-        goto b1_re_short
+        goto b1_re_short        ; short press
+        ; Long press released: just clear per-press state (action was done).
         bcf FL1,F_STEP
         bcf FL1,F_HOLD
         bcf FL1,F_SEC
@@ -166,6 +253,7 @@ b1_rel_edge:
 b1_re_short:
         btfss FL1,F_SEC
         goto b1_re_first
+        ; Second short click inside the window -> double click -> 100%.
         bcf FL1,F_SEC
         bcf FL1,F_STEP
         clrf AGE1
@@ -173,10 +261,12 @@ b1_re_short:
         movwf DUTY1
         goto b1_state
 b1_re_first:
+        ; First short click. In status mode any short press leaves status
+        ; mode and returns to the all-off state.
         btfss MODE,0
         goto b1_re_normal
         bcf MODE,0
-        bcf GPIO,1
+        bcf GPIO,STATUS_BIT
         bcf FL1,F_PEND
         bcf FL1,F_SEC
         bcf FL2,F_PEND
@@ -185,7 +275,7 @@ b1_re_first:
         clrf AGE2
         goto b1_state
 b1_re_normal:
-        bsf FL1,F_PEND
+        bsf FL1,F_PEND          ; wait DBL_T ticks for a possible second click
         clrf AGE1
         goto b1_state
 
@@ -195,34 +285,49 @@ b1_same:
 b1_state:
         movf S1,w
         btfsc STATUS,Z
-        goto b1_pending
+        goto b1_pending         ; released: run pending-click timer
 
+        ; ---- held: age counter and long-press detection ----
         btfsc FL1,F_HOLD
         goto b1_check_step
         incf AGE1,f
         btfsc STATUS,Z
-        decf AGE1,f
+        decf AGE1,f             ; saturate at 255
         movlw HOLD_T
-        subwf AGE1,w
+        subwf AGE1,w            ; C=1 when AGE1 >= HOLD_T
         btfss STATUS,C
         goto b1_check_step
         bsf FL1,F_HOLD
-        btfsc MODE,0
+        btfsc MODE,0            ; long presses ignored in status mode
         goto b1_check_step
+
         movf DUTY1,f
         btfsc STATUS,Z
-        goto b1_hold_off
+        goto b1_hold_off        ; channel is OFF -> maybe enter status mode
+        ; ---- channel is ON: long-press action ----
+        IF NOSTEP
+        ; SLEEP variant: set a fixed ~3% level once. F_STEP stays clear so
+        ; the stepping code below remains assembled but unreachable.
+        movlw LEVEL3
+        movwf DUTY1
+        bcf FL1,F_STEP
+        ELSE
+        ; BASE variant: start at ~2% and advance every STEP_T ticks.
         bsf FL1,F_STEP
         clrf ST1
         movlw STEP0
         movwf DUTY1
+        ENDIF
         goto b1_check_step
 b1_hold_off:
+        ; Channel is off. Enter status mode only when the OTHER channel is
+        ; also off (true all-off state); otherwise the hold is ignored.
         movf DUTY2,f
         btfss STATUS,Z
         goto b1_check_step
         bsf MODE,0
-        bsf GPIO,1
+        bsf GPIO,STATUS_BIT
+        ; Entering status mode cancels pending clicks and stepping.
         bcf FL1,F_PEND
         bcf FL1,F_SEC
         bcf FL2,F_PEND
@@ -235,6 +340,7 @@ b1_hold_off:
         clrf ST2
         goto b1_check_step
 
+; --- stepping advance (only reached when the BASE variant set F_STEP) ----
 b1_check_step:
         btfss FL1,F_STEP
         goto b1_done
@@ -247,11 +353,12 @@ b1_check_step:
         movf DUTY1,w
         xorlw FULL
         btfsc STATUS,Z
-        goto b1_done
+        goto b1_done            ; already at 100%
         movlw STEPINC
-        addwf DUTY1,f
+        addwf DUTY1,f           ; 3,28,53,78,103,128
         goto b1_done
 
+; --- pending single click: resolve after the double-click window ---------
 b1_pending:
         btfss FL1,F_PEND
         goto b1_done
@@ -266,10 +373,12 @@ b1_pending:
         clrf AGE1
         btfss MODE,0
         goto b1_single
+        ; Safety: resolving a click while in status mode leaves status mode.
         bcf MODE,0
-        bcf GPIO,1
+        bcf GPIO,STATUS_BIT
         goto b1_done
 b1_single:
+        ; Single click toggles the channel: off -> 50%, on -> off.
         movf DUTY1,f
         btfsc STATUS,Z
         goto b1_single_on
@@ -281,9 +390,9 @@ b1_single_on:
         movwf DUTY1
 b1_done:
 
-; ---------------- button 2 (GP2, LED2) ------------------------------------
+; ---------------- button 2: GP2 (BASE) or GP1 (SLEEP) -> LED2 -----------
         clrw
-        btfss GPIO,2
+        btfss GPIO,BTN2_BIT
         movlw 1
         movwf RAW2
 
@@ -335,7 +444,7 @@ b2_re_first:
         btfss MODE,0
         goto b2_re_normal
         bcf MODE,0
-        bcf GPIO,1
+        bcf GPIO,STATUS_BIT
         bcf FL1,F_PEND
         bcf FL1,F_SEC
         bcf FL2,F_PEND
@@ -368,20 +477,27 @@ b2_state:
         bsf FL2,F_HOLD
         btfsc MODE,0
         goto b2_check_step
+
         movf DUTY2,f
         btfsc STATUS,Z
         goto b2_hold_off
+        IF NOSTEP
+        movlw LEVEL3
+        movwf DUTY2
+        bcf FL2,F_STEP
+        ELSE
         bsf FL2,F_STEP
         clrf ST2
         movlw STEP0
         movwf DUTY2
+        ENDIF
         goto b2_check_step
 b2_hold_off:
         movf DUTY1,f
         btfss STATUS,Z
         goto b2_check_step
         bsf MODE,0
-        bsf GPIO,1
+        bsf GPIO,STATUS_BIT
         bcf FL1,F_PEND
         bcf FL1,F_SEC
         bcf FL2,F_PEND
@@ -426,7 +542,7 @@ b2_pending:
         btfss MODE,0
         goto b2_single
         bcf MODE,0
-        bcf GPIO,1
+        bcf GPIO,STATUS_BIT
         goto b2_done
 b2_single:
         movf DUTY2,f
@@ -439,6 +555,46 @@ b2_single_on:
         movlw HALF
         movwf DUTY2
 b2_done:
+
+; ==========================================================================
+; SLEEP variant only: enter SLEEP in the true all-off state.
+;
+; Conditions: normal mode (no status LED), both PWM duties zero, no click
+; waiting for its double-click window, and both buttons physically released
+; (read straight from the pins, so the press that just woke us keeps the CPU
+; awake until it has been processed). A pin change on GP1/GP3 then produces
+; a wake-up reset (GPWUF), which restarts this program from address 0.
+; ==========================================================================
+        IF SLEEPMODE
+        movf MODE,w
+        btfss STATUS,Z
+        goto frame_start        ; status LED on -> not off
+        movf DUTY1,f
+        btfss STATUS,Z
+        goto frame_start        ; LED1 on
+        movf DUTY2,f
+        btfss STATUS,Z
+        goto frame_start        ; LED2 on
+        btfsc FL1,F_PEND
+        goto frame_start        ; click still pending
+        btfsc FL2,F_PEND
+        goto frame_start
+        movf S1,f
+        btfss STATUS,Z
+        goto frame_start        ; debounced button 1 still pressed / releasing
+        movf S2,f
+        btfss STATUS,Z
+        goto frame_start        ; debounced button 2 still pressed / releasing
+        btfss GPIO,BTN1_BIT
+        goto frame_start        ; button 1 still pressed
+        btfss GPIO,BTN2_BIT
+        goto frame_start        ; button 2 still pressed
+sleep_now:
+        sleep
+        ; Real hardware wakes by reset, so this instruction is normally not
+        ; reached. It is only a safety net for a WDT-type continuation.
+        goto frame_start
+        ENDIF
 
         goto frame_start
         end

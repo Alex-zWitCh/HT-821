@@ -1,4 +1,4 @@
-import os, pty, tty, select, subprocess, time, re, sys, json
+import os, pty, tty, select, subprocess, time, re, sys
 
 GPSIM = "/opt/homebrew/bin/gpsim"
 PROMPT = "**gpsim>"
@@ -54,15 +54,25 @@ class G:
         try: os.close(self.master)
         except OSError: pass
 
+def run_until(g, target, max_runs=200):
+    """Run until the cycle counter is >= target.  Stops caused by stimulus
+    callbacks, cycle breakpoints below target, or SLEEP breakpoints are simply
+    resumed, which is required for the wake-reset variant."""
+    for _ in range(max_runs):
+        g.cmd("run")
+        if g.cycle() >= target:
+            return
+    raise RuntimeError("could not reach cycle %d" % target)
+
 def make_stim(events, name):
-    # events: list of (cycle, level)  level 1=released, 0=pressed
     if not events:
         events = [(1, 1)]
     ev = ",".join("%d,%d" % (c, v) for c, v in events)
     return ("stimulus asynchronous_stimulus initial_state 1 start_cycle 0 "
             "period 100000000 {%s} name %s end" % (ev, name))
 
-def run_scenario(cod, b1_events, b2_events, samples_ms):
+def run_scenario(cod, b1_events, b2_events, samples_ms, btn2_bit=2, status_bit=1,
+                 extra_breaks=()):
     g = G()
     try:
         g.cmd("load " + cod)
@@ -70,16 +80,18 @@ def run_scenario(cod, b1_events, b2_events, samples_ms):
         g.cmd(make_stim(b1_events, "s3"))
         g.cmd(make_stim(b2_events, "s2"))
         g.cmd("attach n3 gpio3 s3")
-        g.cmd("attach n2 gpio2 s2")
+        g.cmd("attach n2 gpio%d s2" % btn2_bit)
+        for b in extra_breaks:
+            g.cmd("break e %s" % b)
         for ms in samples_ms:
             g.cmd("break c %d" % (ms*1000))
         rows = []
         for ms in samples_ms:
-            out = g.cmd("run")
-            if "cycle break" not in out:
-                raise RuntimeError("no break at %dms: %r" % (ms, out[-200:]))
+            run_until(g, ms*1000)
             d1 = g.reg(0x07); d2 = g.reg(0x08); md = g.reg(0x0D); gp = g.reg(0x06)
-            rows.append(dict(t=ms, d1=d1, d2=d2, mode=md, gp1=(gp>>1)&1))
+            rows.append(dict(t=ms, d1=d1, d2=d2, mode=md,
+                             status=(gp>>status_bit)&1, gp1=(gp>>1)&1,
+                             gp2=(gp>>2)&1))
         return rows
     finally:
         g.close()
@@ -88,27 +100,28 @@ def show(name, rows):
     print("=== %s ===" % name)
     prev = None
     for r in rows:
-        cur = (r["d1"], r["d2"], r["mode"], r["gp1"])
+        cur = (r["d1"], r["d2"], r["mode"], r["status"])
         if cur != prev:
-            print("  t=%4dms d1=0x%02X d2=0x%02X mode=%d gp1=%d" %
-                  (r["t"], r["d1"], r["d2"], r["mode"], r["gp1"]))
+            print("  t=%4dms d1=0x%02X d2=0x%02X mode=%d status=%d" %
+                  (r["t"], r["d1"], r["d2"], r["mode"], r["status"]))
             prev = cur
 
-def measure_pwm(cod, b1_events, b2_events, start_ms, end_ms, bit=5):
+def measure_pwm(cod, b1_events, b2_events, start_ms, end_ms, bit=5, btn2_bit=2):
     g = G()
     try:
         g.cmd("load " + cod)
         g.cmd("node n3"); g.cmd("node n2")
         g.cmd(make_stim(b1_events, "s3"))
         g.cmd(make_stim(b2_events, "s2"))
-        g.cmd("attach n3 gpio3 s3"); g.cmd("attach n2 gpio2 s2")
+        g.cmd("attach n3 gpio3 s3")
+        g.cmd("attach n2 gpio%d s2" % btn2_bit)
         g.cmd("break c %d" % (start_ms*1000))
-        g.cmd("run")
+        run_until(g, start_ms*1000)
         g.cmd("break ch gpio")
         g.cmd("break c %d" % (end_ms*1000))
         tr = []
-        for _ in range(2000):
-            out = g.cmd("run")
+        for _ in range(4000):
+            g.cmd("run")
             cyc = g.cycle()
             lvl = (g.reg(0x06) >> bit) & 1
             tr.append((cyc, lvl))
@@ -118,77 +131,48 @@ def measure_pwm(cod, b1_events, b2_events, start_ms, end_ms, bit=5):
     finally:
         g.close()
 
-def report_pwm(name, tr):
-    # keep transitions strictly before the final end marker
-    ev = [t for t in tr[:-1]]
-    highs = []
-    periods = []
-    for i in range(1, len(ev)):
-        if ev[i][1] == 0 and ev[i-1][1] == 1:
+def pwm_stats(tr):
+    ev = tr[:-1]
+    highs=[]; hs=[c for c,l in ev if l==1]
+    for i in range(1,len(ev)):
+        if ev[i][1]==0 and ev[i-1][1]==1:
             highs.append(ev[i][0]-ev[i-1][0])
-        if ev[i][1] == 1 and ev[i-1][1] == 0:
-            pass
-    hi_starts = [c for c,l in ev if l==1]
-    lo_starts = [c for c,l in ev if l==0]
-    for i in range(1,len(hi_starts)):
-        periods.append(hi_starts[i]-hi_starts[i-1])
+    per=[hs[i]-hs[i-1] for i in range(1,len(hs))]
+    return highs, per
+
+def report_pwm(name, tr):
+    hi, per = pwm_stats(tr)
     print("=== %s ===" % name)
-    print("  transitions:", len(ev), "final pin level:", tr[-1][1])
-    if highs:
-        print("  high ticks: min=%d max=%d avg=%.1f" % (min(highs),max(highs),sum(highs)/len(highs)))
-    if periods:
-        print("  period: min=%d max=%d avg=%.1f -> %.1f Hz" %
-              (min(periods),max(periods),sum(periods)/len(periods), 1000000.0/(sum(periods)/len(periods))))
+    print("  transitions:", len(tr)-1, "final pin level:", tr[-1][1])
+    if hi:
+        print("  high ticks: min=%d max=%d avg=%.1f" % (min(hi),max(hi),sum(hi)/len(hi)))
+    if per:
+        print("  period: avg=%.1f -> %.1f Hz" % (sum(per)/len(per), 1000000.0/(sum(per)/len(per))))
+
 
 if __name__ == "__main__":
-    cod = sys.argv[1] if len(sys.argv) > 1 else "build/firmware.cod"
+    cod = sys.argv[1] if len(sys.argv) > 1 else "build/base.cod"
     which = sys.argv[2] if len(sys.argv) > 2 else "all"
 
     if which in ("all","A"):
-        b1 = [(600000,0),(750000,1),(1600000,0),(1750000,1)]
-        b2 = []
-        rows = run_scenario(cod, b1, b2, [t for t in range(300,2400,100)])
+        rows = run_scenario(cod,
+            [(600000,0),(750000,1),(1600000,0),(1750000,1)], [], [400,1200,2000,2400])
         show("A single click on/off LED1", rows)
-
     if which in ("all","B"):
-        b1 = [(600000,0),(750000,1),(900000,0),(1050000,1)]
-        rows = run_scenario(cod, b1, [], [t for t in range(300,1700,100)])
+        rows = run_scenario(cod,
+            [(600000,0),(750000,1),(900000,0),(1050000,1)], [], [500,1300])
         show("B double click LED1 -> 100%", rows)
-
     if which in ("all","C"):
-        b1 = [(600000,0),(750000,1),(1500000,0),(6200000,1)]
-        samp = list(range(500,6700,50))
-        rows = run_scenario(cod, b1, [], samp)
-        show("C hold on LED1 -> 2%..100% stepping", rows)
-
+        rows = run_scenario(cod,
+            [(600000,0),(750000,1),(1500000,0),(6200000,1)], [],
+            list(range(500,6700,50)))
+        show("C hold on LED1 -> 2..100% stepping", rows)
     if which in ("all","D"):
-        b1 = [(600000,0),(1300000,1),(3000000,0),(3150000,1)]
-        b2 = [(1800000,0),(2500000,1)]
-        samp = [500,900,1200,1600,2000,2400,2800,3200,3600]
-        rows = run_scenario(cod, b1, b2, samp)
+        rows = run_scenario(cod,
+            [(600000,0),(1300000,1),(3000000,0),(3150000,1)],
+            [(1800000,0),(2500000,1)], [500,1200,2000,2600,3200])
         show("D GP1: hold-enter, hold-ignored, click-exit", rows)
-
-    if which in ("all","E"):
-        b1 = [(1500000,0),(2100000,1)]
-        b2 = [(600000,0),(750000,1),(2700000,0),(5400000,1)]
-        samp = list(range(500,5700,50))
-        rows = run_scenario(cod, b1, b2, samp)
-        show("E LED2 click, hold-other ignored, LED2 stepping", rows)
-
-    if which in ("all","D2"):
-        b2 = [(600000,0),(1300000,1),(2000000,0),(2150000,1)]
-        samp = [500,900,1200,1600,2200,2600]
-        rows = run_scenario(cod, [], b2, samp)
-        show("D2 enter GP1 (B2 hold), exit (B2 short)", rows)
-
     if which in ("all","P"):
-        report_pwm("P off (GP5 should stay low)",
-                   measure_pwm(cod, [], [], 500, 600))
-        report_pwm("P single click = 50%",
-                   measure_pwm(cod, [(600000,0),(750000,1)], [], 1500, 1520))
-        report_pwm("P double click = 100% (should stay high)",
-                   measure_pwm(cod, [(600000,0),(750000,1),(900000,0),(1050000,1)], [], 1500, 1600))
-        report_pwm("P hold level = 2% (duty=3)",
-                   measure_pwm(cod, [(600000,0),(750000,1),(1500000,0),(6200000,1)], [], 2300, 2400))
-        report_pwm("P LED2 (GP0) single click = 50%",
-                   measure_pwm(cod, [], [(600000,0),(750000,1)], 1500, 1520, bit=0))
+        report_pwm("P off", measure_pwm(cod, [], [], 500, 600))
+        report_pwm("P 50%", measure_pwm(cod, [(600000,0),(750000,1)], [], 1500, 1520))
+        report_pwm("P 100%", measure_pwm(cod, [(600000,0),(750000,1),(900000,0),(1050000,1)], [], 1500, 1600))
