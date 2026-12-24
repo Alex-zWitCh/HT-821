@@ -6,9 +6,9 @@ One source file (`src/main.asm`) builds four firmware variants selected with
 | Variant | Options | Purpose |
 |---------|---------|---------|
 | BASE  | none | Original behaviour, no sleep, stepping enabled |
-| SLEEP | `-DOPT_SWAP=1 -DOPT_SLEEP=1 -DOPT_NOSTEP=1 -DOPT_HOLD800=1` | GP1/GP2 swapped, SLEEP in the off state, fixed 3% on long press |
+| SLEEP | `-DOPT_SWAP=1 -DOPT_SLEEP=1 -DOPT_NOSTEP=1 -DOPT_HOLD800=1` | GP1/GP2 swapped, SLEEP in the off state, fixed 2% on long press |
 | AUTO  | SLEEP options + `-DOPT_TIMEOUT=1` | SLEEP plus automatic timeouts (1 h / 2 h / 20 h) |
-| LOWBAT | AUTO options + `-DOPT_LOWBAT=1` | AUTO plus GP4 supply sense; low battery forces 3% and red off |
+| LOWBAT | AUTO options + `-DOPT_LOWBAT=1` | AUTO plus GP4 supply sense; low battery forces 2% and red off |
 
 Toolchain: `gpasm` 1.5.2, `gpsim` 0.32.1. Firmware sizes: BASE 327, SLEEP 350,
 AUTO 433, LOWBAT 483 words (of 512). GPR: 0x07..0x1A (BASE/SLEEP); AUTO/LOWBAT
@@ -55,7 +55,7 @@ Per channel (button / LED pair), normal mode:
   - BASE (500 ms): if the channel is on -> start at ~2% and step through six
     levels 3, 28, 53, 78, 103, 128 (~2, 22, 41, 61, 80, 100 %) every ~800 ms.
   - SLEEP/AUTO/LOWBAT (800 ms): if the channel is on -> set a fixed
-    `LEVEL3 = 4/128` (~3.1%) once. Stepping is disabled (`OPT_NOSTEP`).
+    `LEVEL_MIN = 3/128` (~2.3%) once. Stepping is disabled (`OPT_NOSTEP`).
     SLEEP keeps the stepping code assembled but unreachable; AUTO/LOWBAT
     omit it to save flash.
   - If both channels are off -> long press enters red-light mode (red LED on).
@@ -63,6 +63,19 @@ Per channel (button / LED pair), normal mode:
 
 Red-light mode: any short press on either button turns the red LED off and
 returns to the all-off state; holds are ignored.
+
+### Click timing (current logic)
+
+- A short click is not applied at release; it is committed after the
+  double-click window (~300 ms).
+- A second press accepted inside that window is a double click -> 100%.
+- Therefore, from 100 %, two quick single presses look like "nothing
+  happened" (the pair is a double click and stays at 100 %). The first click
+  of a later single press resolves to off after the window, and the next
+  click from all-off yields 50 %.
+- A prompt single-click response would require a logic change (e.g. apply
+  the single action immediately, and let a second click within the window
+  override it to 100 %); that is a behaviour change and is not done yet.
 
 ## SLEEP variant: sleep and wake
 
@@ -86,9 +99,9 @@ of that channel's mode restarts its timer.
 
 | State | Timeout | Action |
 |-------|---------|--------|
-| LED at 100% | 60 min | drop to 3% (and start the 3% / 20 h timer) |
-| LED at 50%  | 120 min | drop to 3% (and start the 3% / 20 h timer) |
-| LED at 3%   | 1200 min (20 h) | turn off; SLEEP when all off |
+| LED at 100% | 60 min | drop to 2% (and start the 2% / 20 h timer) |
+| LED at 50%  | 120 min | drop to 2% (and start the 2% / 20 h timer) |
+| LED at 2%   | 1200 min (20 h) | turn off; SLEEP when all off |
 | red-light   | 1200 min (20 h) | turn off; SLEEP when all off |
 
 Implementation details:
@@ -118,9 +131,9 @@ LOWBAT is AUTO plus a low-battery guard using the only free pin, GP4 (input).
 - GP4 is sampled once per second. Three equal samples are required to latch
   low battery, so PWM edges and short glitches do not trip it.
 - Once latched:
-  - every LED duty is clamped to 3% (`LEVEL3`) in the same tick, including
+  - every LED duty is clamped to 2% (`LEVEL_MIN`) in the same tick, including
     channels already at 50% or 100%;
-  - new single/double clicks therefore give 3% (the stored duty is clamped,
+  - new single/double clicks therefore give 2% (the stored duty is clamped,
     so the state and the timers agree);
   - red-light mode is disabled and, if it was already on, the red LED is
     turned off (no red PWM is used);
@@ -162,16 +175,16 @@ make test           # base + sleep + auto + lowbat regression in gpsim
 
 - `tests/regression.py` (BASE): 27 checks, all pass.
 - `tests/regression_sleep.py` (SLEEP): sleep entry, wake by GP3 and GP1,
-  short click -> 50%, 800 ms hold -> fixed 3% with no stepping, red-light mode on
+  short click -> 50%, 800 ms hold -> fixed 2% with no stepping, red-light mode on
   GP2, red-light-mode exit, and 50% PWM after a wake reset. All pass.
 - `tests/regression_auto.py` (AUTO, fast timebase build): sleep entry,
-  100% -> 3% after 1 h, 50% -> 3% after 2 h, 3% -> off after 20 h,
+  100% -> 2% after 1 h, 50% -> 2% after 2 h, 2% -> off after 20 h,
   red-light -> off after 20 h, and timer re-arm when the mode changes.
   All pass.
 - `tests/regression_lowbat.py` (LOWBAT, fast timebase + GP4 stimulus):
-  high GP4 keeps normal 100%; low GP4 makes single/double clicks give 3%;
+  high GP4 keeps normal 100%; low GP4 makes single/double clicks give 2%;
   an active 100% is clamped when GP4 goes low; red-light is disabled at low
-  battery and turned off if already on; clamped 3% still sleeps after 20 h.
+  battery and turned off if already on; clamped 2% still sleeps after 20 h.
   All pass.
 
 ## Commit-tagged release binaries

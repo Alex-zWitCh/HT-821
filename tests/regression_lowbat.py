@@ -31,27 +31,27 @@ check("L1a asleep/off at startup", at(rows,500)["d1"]==0 and at(rows,500)["mode"
 check("L1b GP4 high: double click -> 100%", at(rows,1200)["d1"]==0x80,
       "0x%02X" % at(rows,1200)["d1"])
 
-# L2: GP4 low from start -> all 50%/100% activations become 3%.
+# L2: GP4 low from start -> all 50%/100% activations become 2%.
 LOW = [(1,0)]
 rows = run_scenario(COD,
     [(600000,0),(750000,1),(900000,0),(1050000,1),      # double click
      (1600000,0),(1750000,1),                           # single click (off)
      (2800000,0),(2950000,1)],                          # single click (on)
     [], [500,1200,2400,3600], gp4_events=LOW, **KW)
-check("L2a low GP4: double click -> 3%", at(rows,1200)["d1"]==0x04,
+check("L2a low GP4: double click -> 2%", at(rows,1200)["d1"]==0x03,
       "0x%02X" % at(rows,1200)["d1"])
 check("L2b single click still turns off", at(rows,2400)["d1"]==0x00)
-check("L2c low GP4: single click -> 3%", at(rows,3600)["d1"]==0x04,
+check("L2c low GP4: single click -> 2%", at(rows,3600)["d1"]==0x03,
       "0x%02X" % at(rows,3600)["d1"])
 
-# L3: battery goes low while already at 100% -> clamp to 3% before the 1 h
+# L3: battery goes low while already at 100% -> clamp to 2% before the 1 h
 # timeout would have fired.
 rows = run_scenario(COD,
     [(600000,0),(750000,1),(900000,0),(1050000,1)], [],
     [500,1150,1350], gp4_events=[(1200000,0)], **KW)
 check("L3a still 100% before GP4 goes low", at(rows,1150)["d1"]==0x80,
       "0x%02X" % at(rows,1150)["d1"])
-check("L3b GP4 low clamps 100% -> 3%", at(rows,1350)["d1"]==0x04,
+check("L3b GP4 low clamps 100% -> 2%", at(rows,1350)["d1"]==0x03,
       "0x%02X" % at(rows,1350)["d1"])
 
 # L4a: low battery from start -> red-light must not turn on.
@@ -68,12 +68,12 @@ check("L4b red-light on while supply OK",
 check("L4c GP4 low turns red off",
       at(rows,2700)["mode"]==0 and at(rows,2700)["red"]==0)
 
-# L5: clamped 3% still times out to off/SLEEP after 20 h.
+# L5: clamped 2% still times out to off/SLEEP after 20 h.
 rows = run_scenario(COD, [(600000,0),(750000,1)], [],
     [500,1200,12000], gp4_events=LOW, **KW)
-check("L5a low GP4: single click -> 3%", at(rows,1200)["d1"]==0x04,
+check("L5a low GP4: single click -> 2%", at(rows,1200)["d1"]==0x03,
       "0x%02X" % at(rows,1200)["d1"])
-check("L5b 3% -> off after 20 h", at(rows,12000)["d1"]==0
+check("L5b 2% -> off after 20 h", at(rows,12000)["d1"]==0
       and at(rows,12000)["mode"]==0,
       "d1=0x%02X" % at(rows,12000)["d1"])
 

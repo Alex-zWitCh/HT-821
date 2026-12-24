@@ -8,14 +8,14 @@
 ;         GP1/GP2 swapped (GP1 = button 2, GP2 = red LED) so both buttons
 ;         have internal pull-ups and wake-on-change (GP0/GP1/GP3). SLEEP in
 ;         the all-off state; a pin change is a wake-up RESET (GPWUF). Long
-;         press on an ON channel sets a fixed ~3% level; the stepping code
+;         press on an ON channel sets a fixed ~2% level; the stepping code
 ;         is still assembled but unreachable.
 ;   AUTO  (SLEEP + -DOPT_TIMEOUT=1): automatic timeouts in 5-minute units:
-;         100% -> 3% after 1 h, 50% -> 3% after 2 h, 3% and red-light ->
+;         100% -> 2% after 1 h, 50% -> 2% after 2 h, 2% and red-light ->
 ;         off/SLEEP after 20 h. A mode change restarts that channel's timer.
 ;   LOWBAT (AUTO + -DOPT_LOWBAT=1): samples the GP4 supply sense once per
 ;         second. Three equal seconds latch low battery; then every duty is
-;         clamped to 3% and the red LED is turned off. The latch clears only
+;         clamped to 2% and the red LED is turned off. The latch clears only
 ;         on reset (i.e. after off/SLEEP and a wake reset).
 ;
 ; Pin usage (BASE / SLEEP / AUTO / LOWBAT):
@@ -76,7 +76,7 @@ TIMERTEST equ 0
         ENDIF
 
 ; OPT_LOWBAT: sample GP4 (supply sense) and, once low battery is latched,
-; force the LED channels to 3% and disable the red LED.
+; force the LED channels to 2% and disable the red LED.
         IFDEF OPT_LOWBAT
 LOWBAT_MODE equ 1
         ELSE
@@ -143,7 +143,7 @@ F_SEC   equ 3        ; current press is a candidate second click
 ; ---- levels ------------------------------------------------------------
 FULL    equ 0x80     ; 128/128 = constant on (true 100%)
 HALF    equ 0x40     ; 64/128 = 50%
-LEVEL3  equ 0x04     ; 4/128 ~= 3.1% (SLEEP variant long-press level)
+LEVEL_MIN equ 0x03   ; 3/128 ~= 2.3% (~2% minimum: SLEEP/AUTO/LOWBAT)
 STEP0   equ 0x03     ; 3/128 ~= 2.3% (BASE stepping start, ~2%)
 STEPINC equ 0x19     ; +25 per step -> 3,28,53,78,103,128 in 6 levels
 
@@ -166,8 +166,8 @@ MIN_MAX equ 0x05
 SEC_MAX equ 0x3C     ; 60 s per minute
 MIN_MAX equ 0x05     ; 5 minutes per unit
         ENDIF
-U_100   equ 0x0C     ; 12 units  x 5 min = 60 min  -> 100% drops to 3%
-U_50    equ 0x18     ; 24 units  x 5 min = 120 min -> 50% drops to 3%
+U_100   equ 0x0C     ; 12 units  x 5 min = 60 min  -> 100% drops to 2%
+U_50    equ 0x18     ; 24 units  x 5 min = 120 min -> 50% drops to 2%
 U_20H   equ 0xF0     ; 240 units x 5 min = 1200 min (20 h) -> off/sleep
         ENDIF
 
@@ -380,9 +380,9 @@ b1_state:
         goto b1_hold_off        ; channel is OFF -> maybe enter red-light mode
         ; ---- channel is ON: long-press action ----
         IF NOSTEP
-        ; SLEEP variant: set a fixed ~3% level once. F_STEP stays clear so
+        ; SLEEP variant: set a fixed ~2% level once. F_STEP stays clear so
         ; the stepping code below remains assembled but unreachable.
-        movlw LEVEL3
+        movlw LEVEL_MIN
         movwf DUTY1
         bcf FL1,F_STEP
         IF TIMEOUTMODE
@@ -428,7 +428,7 @@ b1_hold_off:
 b1_check_step:
         IF TIMEOUTMODE
         ; AUTO variant: stepping is disabled here, so do not assemble the
-        ; advance code at all; the long press already set the fixed 3% level.
+        ; advance code at all; the long press already set the fixed 2% level.
         goto b1_done
         ELSE
         btfss FL1,F_STEP
@@ -587,7 +587,7 @@ b2_state:
         btfsc STATUS,Z
         goto b2_hold_off
         IF NOSTEP
-        movlw LEVEL3
+        movlw LEVEL_MIN
         movwf DUTY2
         bcf FL2,F_STEP
         IF TIMEOUTMODE
@@ -692,9 +692,9 @@ b2_done:
 ; 5 minutes inside a unit.  UNIT1 is shared with the red-light 20 h timer
 ; because red-light only exists with both LED duties 0.
 ;
-;   LED at 100%  -> 12 units (60 min)  -> 3%
-;   LED at 50%   -> 24 units (120 min) -> 3%
-;   LED at 3%    -> 240 units (20 h)   -> off/SLEEP
+;   LED at 100%  -> 12 units (60 min)  -> 2%
+;   LED at 50%   -> 24 units (120 min) -> 2%
+;   LED at 2%    -> 240 units (20 h)   -> off/SLEEP
 ;   red-light    -> 240 units (20 h)   -> off/SLEEP
 ;
 ; The OPT_TIMER_TEST build treats one tick as one "second" with SEC_MAX=2
@@ -768,7 +768,7 @@ red_timeout:
         clrf UNIT1
         goto ch1_tcheck
 
-        ; ---- LED1: 100% 1 h / 50% 2 h -> 3%; 3% 20 h -> off ----
+        ; ---- LED1: 100% 1 h / 50% 2 h -> 2%; 2% 20 h -> off ----
 ch1_tcheck:
         movf DUTY1,f
         btfsc STATUS,Z
@@ -781,7 +781,7 @@ ch1_tcheck:
         xorlw HALF
         btfsc STATUS,Z
         goto ch1_half
-        ; else LEVEL3
+        ; else LEVEL_MIN
         movf UNIT1,w
         xorlw U_20H
         btfsc STATUS,Z
@@ -804,7 +804,7 @@ ch1_half:
         goto ch1_to_l3
         goto ch2_tcheck
 ch1_to_l3:
-        movlw LEVEL3
+        movlw LEVEL_MIN
         movwf DUTY1
         clrf UNIT1
         goto ch2_tcheck
@@ -844,45 +844,45 @@ ch2_half:
         goto ch2_to_l3
         goto timer_done
 ch2_to_l3:
-        movlw LEVEL3
+        movlw LEVEL_MIN
         movwf DUTY2
         clrf UNIT2
 timer_done:
         ENDIF
 
 ; ==========================================================================
-; LOWBAT: keep the stored duty <= 3% while the low-battery latch is set.
+; LOWBAT: keep the stored duty <= 2% while the low-battery latch is set.
 ; This runs every tick, after the button handlers, so a 50%/100% request is
 ; reduced in the same tick (no visible bright flash).  It is idempotent:
-; when the duty is already 0 or exactly LEVEL3 nothing is reset, so the
+; when the duty is already 0 or exactly LEVEL_MIN nothing is reset, so the
 ; 20 h timer keeps running.  Red-light is turned off (no PWM on red).
 ; ==========================================================================
         IF LOWBAT_MODE
         btfss LB,7
         goto lb_clamp_done
         ; ---- channel 1 ----
-        movlw LEVEL3
-        subwf DUTY1,w           ; C=1 if DUTY1 >= LEVEL3
+        movlw LEVEL_MIN
+        subwf DUTY1,w           ; C=1 if DUTY1 >= LEVEL_MIN
         btfss STATUS,C
         goto lb1_done           ; off
         movf DUTY1,w
-        xorlw LEVEL3
+        xorlw LEVEL_MIN
         btfsc STATUS,Z
-        goto lb1_done           ; already 3%
-        movlw LEVEL3
+        goto lb1_done           ; already 2%
+        movlw LEVEL_MIN
         movwf DUTY1
         clrf UNIT1
 lb1_done:
         ; ---- channel 2 ----
-        movlw LEVEL3
+        movlw LEVEL_MIN
         subwf DUTY2,w
         btfss STATUS,C
         goto lb2_done
         movf DUTY2,w
-        xorlw LEVEL3
+        xorlw LEVEL_MIN
         btfsc STATUS,Z
         goto lb2_done
-        movlw LEVEL3
+        movlw LEVEL_MIN
         movwf DUTY2
         clrf UNIT2
 lb2_done:

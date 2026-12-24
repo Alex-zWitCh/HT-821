@@ -37,7 +37,7 @@ def sleep_entry_cycle(cod):
 c = sleep_entry_cycle(COD)
 check("S1 off state reaches SLEEP", c < 20000, "cycle=%d" % c)
 
-# S2..S7: wake by short click, then on-state long press -> fixed 3%, no stepping.
+# S2..S7: wake by short click, then on-state long press -> fixed 2%, no stepping.
 rows = run_scenario(COD,
     [(1000000,0),(1150000,1),(2300000,0),(4000000,1)], [],
     [100,1200,1600,3000,3300,4200],
@@ -48,9 +48,9 @@ check("S2 asleep / all off at startup",
 check("S3 wake click still pending at 1.2 s", at(rows,1200)["d1"]==0x00)
 check("S4 wake click -> LED1 50%", at(rows,1600)["d1"]==0x40)
 check("S5 on-state hold is 800 ms (not yet at 3.0 s)", at(rows,3000)["d1"]==0x40)
-check("S6 long press -> fixed ~3% level", at(rows,3300)["d1"]==0x04,
+check("S6 long press -> fixed ~2% level", at(rows,3300)["d1"]==0x03,
       "0x%02X" % at(rows,3300)["d1"])
-check("S7 no stepping after 3%", at(rows,4200)["d1"]==0x04,
+check("S7 no stepping after 2%", at(rows,4200)["d1"]==0x03,
       "0x%02X" % at(rows,4200)["d1"])
 
 # S8: button 2 lives on GP1 now and can wake the part.

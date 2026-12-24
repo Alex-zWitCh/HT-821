@@ -41,32 +41,32 @@ KW = dict(btn2_bit=1, red_bit=2, extra_breaks=("sleep_now",))
 c = sleep_entry_cycle(COD)
 check("A1 off state reaches SLEEP", c < 20000, "cycle=%d" % c)
 
-# A2: 100% -> 3% after 60 (test) minutes.
+# A2: 100% -> 2% after 60 (test) minutes.
 rows = run_scenario(COD,
     [(600000,0),(750000,1),(900000,0),(1050000,1)], [],
     [500,1200,2000], **KW)
 check("A2a asleep/off at startup", at(rows,500)["d1"]==0 and at(rows,500)["mode"]==0)
 check("A2b double click -> 100%", at(rows,1200)["d1"]==0x80,
       "0x%02X" % at(rows,1200)["d1"])
-check("A2c 100% -> 3% after 1 h", at(rows,2000)["d1"]==0x04,
+check("A2c 100% -> 2% after 1 h", at(rows,2000)["d1"]==0x03,
       "0x%02X" % at(rows,2000)["d1"])
 
-# A3: 50% -> 3% after 120 (test) minutes.
+# A3: 50% -> 2% after 120 (test) minutes.
 rows = run_scenario(COD, [(600000,0),(750000,1)], [],
     [500,1300,2600], **KW)
 check("A3a single click -> 50%", at(rows,1300)["d1"]==0x40,
       "0x%02X" % at(rows,1300)["d1"])
-check("A3b 50% -> 3% after 2 h", at(rows,2600)["d1"]==0x04,
+check("A3b 50% -> 2% after 2 h", at(rows,2600)["d1"]==0x03,
       "0x%02X" % at(rows,2600)["d1"])
 
-# A4: 3% -> off/SLEEP after 20 h.  Get 50% first, then hold to 3%.
+# A4: 2% -> off/SLEEP after 20 h.  Get 50% first, then hold to 2%.
 rows = run_scenario(COD,
     [(600000,0),(750000,1),(2000000,0),(3200000,1)], [],
     [500,1300,3000,14000], **KW)
 check("A4a 50% before hold", at(rows,1300)["d1"]==0x40)
-check("A4b hold -> 3%", at(rows,3000)["d1"]==0x04,
+check("A4b hold -> 2%", at(rows,3000)["d1"]==0x03,
       "0x%02X" % at(rows,3000)["d1"])
-check("A4c 3% -> off after 20 h", at(rows,14000)["d1"]==0 and at(rows,14000)["mode"]==0,
+check("A4c 2% -> off after 20 h", at(rows,14000)["d1"]==0 and at(rows,14000)["mode"]==0,
       "d1=0x%02X" % at(rows,14000)["d1"])
 
 # A5: red-light -> off/SLEEP after 20 h (hold from off).
@@ -86,7 +86,7 @@ rows = run_scenario(COD,
 check("A6a 50% before re-arm", at(rows,1300)["d1"]==0x40)
 check("A6b 100% timer restarted (still 100% at 2.15 s)",
       at(rows,2150)["d1"]==0x80, "0x%02X" % at(rows,2150)["d1"])
-check("A6c then 100% -> 3% on its own 1 h", at(rows,2700)["d1"]==0x04,
+check("A6c then 100% -> 2% on its own 1 h", at(rows,2700)["d1"]==0x03,
       "0x%02X" % at(rows,2700)["d1"])
 
 print()
