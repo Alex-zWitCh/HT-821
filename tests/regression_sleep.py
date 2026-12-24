@@ -85,6 +85,30 @@ pwm_ok("S10a LED1 50% PWM after wake", tr)
 tr = measure_pwm(COD, [], [(1000000,0),(1150000,1)], 1600, 1620, bit=0, btn2_bit=1)
 pwm_ok("S10b LED2 50% PWM after wake", tr)
 
+# S11: turning LED1 off from 100% must drive GP5 low before SLEEP.
+# At 100% the last PWM frame leaves GP5 high; the off action only clears
+# DUTY1, so without an explicit pin clear the latch stays high in SLEEP.
+rows = run_scenario(COD,
+    [(600000,0),(750000,1),(900000,0),(1050000,1),
+     (1500000,0),(1600000,1)], [],
+    [1200,1900,2400], btn2_bit=1, red_bit=2, extra_breaks=("sleep_now",))
+check("S11a LED1 100% before off",
+      at(rows,1200)["d1"]==0x80 and at(rows,1200)["gp5"]==1)
+check("S11b DUTY1=0 and GP5=0 after off/SLEEP",
+      at(rows,2400)["d1"]==0 and at(rows,2400)["gp5"]==0,
+      "d1=0x%02X gp5=%d" % (at(rows,2400)["d1"], at(rows,2400)["gp5"]))
+
+# S12: same for LED2 (GP0).
+rows = run_scenario(COD, [],
+    [(600000,0),(750000,1),(900000,0),(1050000,1),
+     (1500000,0),(1600000,1)],
+    [1200,2400], btn2_bit=1, red_bit=2, extra_breaks=("sleep_now",))
+check("S12a LED2 100% before off",
+      at(rows,1200)["d2"]==0x80 and at(rows,1200)["gp0"]==1)
+check("S12b DUTY2=0 and GP0=0 after off/SLEEP",
+      at(rows,2400)["d2"]==0 and at(rows,2400)["gp0"]==0,
+      "d2=0x%02X gp0=%d" % (at(rows,2400)["d2"], at(rows,2400)["gp0"]))
+
 print()
 if fails:
     print("FAILED: %d" % len(fails))

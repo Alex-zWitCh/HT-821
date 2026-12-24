@@ -95,7 +95,7 @@ def run_scenario(cod, b1_events, b2_events, samples_ms, btn2_bit=2, red_bit=1,
             d1 = g.reg(0x07); d2 = g.reg(0x08); md = g.reg(0x0D); gp = g.reg(0x06)
             rows.append(dict(t=ms, d1=d1, d2=d2, mode=md,
                              red=(gp>>red_bit)&1, gp1=(gp>>1)&1,
-                             gp2=(gp>>2)&1))
+                             gp2=(gp>>2)&1, gp0=gp&1, gp5=(gp>>5)&1))
         return rows
     finally:
         g.close()

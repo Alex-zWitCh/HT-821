@@ -476,6 +476,7 @@ b1_single:
         btfsc STATUS,Z
         goto b1_single_on
         clrf DUTY1
+        bcf GPIO,5              ; force LED1 off now (100% leaves pin high)
         bcf FL1,F_STEP
         IF TIMEOUTMODE
         clrf UNIT1
@@ -671,6 +672,7 @@ b2_single:
         btfsc STATUS,Z
         goto b2_single_on
         clrf DUTY2
+        bcf GPIO,0              ; force LED2 off now (100% leaves pin high)
         bcf FL2,F_STEP
         IF TIMEOUTMODE
         clrf UNIT2
@@ -789,6 +791,7 @@ ch1_tcheck:
         goto ch2_tcheck
 ch1_l3_exp:
         clrf DUTY1
+        bcf GPIO,5
         clrf UNIT1
         goto ch2_tcheck
 ch1_full:
@@ -829,6 +832,7 @@ ch2_tcheck:
         goto timer_done
 ch2_l3_exp:
         clrf DUTY2
+        bcf GPIO,0
         clrf UNIT2
         goto timer_done
 ch2_full:
@@ -928,6 +932,14 @@ lb_clamp_done:
         goto frame_start        ; button 1 still pressed
         btfss GPIO,BTN2_BIT
         goto frame_start        ; button 2 still pressed
+        ; At 100% the last PWM frame ends with the output pin still high.
+        ; The off action only changes DUTY, so if SLEEP is entered before
+        ; another PWM frame runs, the output latch would keep the LED lit.
+        ; Sleep is only allowed with both duties 0 and red mode off, so
+        ; force those output latches low before stopping the clock.
+        bcf GPIO,5
+        bcf GPIO,0
+        bcf GPIO,RED_BIT
 sleep_now:
         sleep
         ; Real hardware wakes by reset, so this instruction is normally not
